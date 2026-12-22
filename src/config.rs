@@ -97,6 +97,56 @@ impl Scaling {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum VideoQuality {
+    /// mpv defaults (Lanczos downscaling).
+    #[default]
+    High,
+    /// Cheaper scaling filters with the same frame pacing.
+    Balanced,
+    /// Cheapest filters plus frame dropping when the GPU cannot keep up.
+    Low,
+}
+
+impl VideoQuality {
+    pub fn all() -> [VideoQuality; 3] {
+        [VideoQuality::High, VideoQuality::Balanced, VideoQuality::Low]
+    }
+
+    /// mpv properties applied to every video wallpaper for this profile.
+    pub fn mpv_properties(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // Explicit defaults, so switching back to High at runtime resets
+            // whatever a cheaper profile changed.
+            VideoQuality::High => &[
+                ("scale", "lanczos"),
+                ("cscale", "bilinear"),
+                ("dscale", "bilinear"),
+                ("tscale", "oversample"),
+                ("framedrop", "no"),
+            ],
+            VideoQuality::Balanced => &[
+                ("scale", "bicubic"),
+                ("cscale", "bicubic"),
+                ("dscale", "bilinear"),
+                ("tscale", "linear"),
+                ("framedrop", "vo"),
+            ],
+            VideoQuality::Low => &[
+                ("scale", "bilinear"),
+                ("cscale", "bilinear"),
+                ("dscale", "bilinear"),
+                ("tscale", "linear"),
+                ("framedrop", "vo"),
+            ],
+        }
+    }
+}
+
+/// Allowed values for `Config::fps_limit`. `0` means "no limit".
+pub const FPS_LIMITS: [u32; 4] = [0, 24, 30, 60];
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum HudStyle {
     #[default]
     Grid,
@@ -232,6 +282,12 @@ pub struct Config {
     pub pause_on_occlusion: bool,
     pub pause_on_battery: bool,
 
+    /// Maximum frames per second for video wallpapers; `0` keeps the source
+    /// rate. One of `FPS_LIMITS`.
+    pub fps_limit: u32,
+    /// mpv scaler/frame-dropping profile for video wallpapers.
+    pub video_quality: VideoQuality,
+
     pub start_with_windows: bool,
     pub start_hidden: bool,
     pub close_to_tray: bool,
@@ -282,6 +338,8 @@ impl Default for Config {
             pause_on_fullscreen: true,
             pause_on_occlusion: true,
             pause_on_battery: false,
+            fps_limit: 0,
+            video_quality: VideoQuality::High,
             start_with_windows: false,
             start_hidden: false,
             close_to_tray: true,
@@ -344,6 +402,13 @@ impl Config {
 
     fn normalize(&mut self) {
         self.volume = self.volume.min(100);
+        // Hand-edited configs may contain any number: snap to the closest
+        // supported limit instead of rejecting the whole file.
+        self.fps_limit = FPS_LIMITS
+            .iter()
+            .copied()
+            .min_by_key(|limit| limit.abs_diff(self.fps_limit))
+            .unwrap_or(0);
         self.window_opacity = self.window_opacity.clamp(40, 100);
         self.nav_opacity = self.nav_opacity.clamp(40, 100);
         self.title_opacity = self.title_opacity.clamp(40, 100);
@@ -542,6 +607,38 @@ mod tests {
             .mpv_properties()
             .iter()
             .any(|(k, v)| *k == "keepaspect" && *v == "no"));
+    }
+
+    #[test]
+    fn video_quality_maps_to_mpv() {
+        let high = VideoQuality::High.mpv_properties();
+        assert!(high.iter().any(|(k, v)| *k == "scale" && *v == "lanczos"));
+        let low = VideoQuality::Low.mpv_properties();
+        assert!(low.iter().any(|(k, v)| *k == "scale" && *v == "bilinear"));
+        assert!(low.iter().any(|(k, v)| *k == "framedrop" && *v == "vo"));
+        // Every profile sets the same keys so live switching resets old values.
+        for quality in VideoQuality::all() {
+            let props = quality.mpv_properties();
+            assert_eq!(props.len(), high.len());
+        }
+    }
+
+    #[test]
+    fn fps_limit_snaps_to_supported_values() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.fps_limit, 0);
+        for (raw, expected) in [(0, 0), (24, 24), (45, 30), (60, 60), (240, 60)] {
+            cfg.fps_limit = raw;
+            cfg.normalize();
+            assert_eq!(cfg.fps_limit, expected, "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn old_configs_default_new_playback_options() {
+        let cfg = parse_config(r#"{"volume": 30}"#).expect("legacy config");
+        assert_eq!(cfg.fps_limit, 0);
+        assert_eq!(cfg.video_quality, VideoQuality::High);
     }
 
     #[test]

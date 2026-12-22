@@ -84,13 +84,13 @@ El instalador crea el grupo **Aura Engine** en el menú Inicio (busca "Aura Engi
 Instalación silenciosa:
 
 ```powershell
-.\aura-v1.2.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+.\aura-v1.3.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 ### Opción B — Portable
 
 ```powershell
-cd .\dist\aura-v1.2.0-windows-x64
+cd .\dist\aura-v1.3.0-windows-x64
 .\aura.exe
 ```
 
@@ -126,7 +126,7 @@ cargo build --release
 .\scripts\build-installer.ps1 -Sign  # instalador Inno Setup
 ```
 
-Genera `dist\aura-v1.2.0-windows-x64.zip` y `dist\aura-v1.2.0-windows-x64-setup.exe`.
+Genera `dist\aura-v1.3.0-windows-x64.zip` y `dist\aura-v1.3.0-windows-x64-setup.exe`.
 El instalador necesita [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install --id JRSoftware.InnoSetup -e`).
 
@@ -280,6 +280,9 @@ Ajustes → Motor: comprueba que mpv está detectado. Usa *Descargar mpv* o indi
 
 **El fondo se pausa constantemente**
 Desactiva *Pausar pantallas tapadas* o *Pausar en juegos a pantalla completa* en Ajustes → Rendimiento. La pausa automática es por pantalla: solo se detiene el fondo de la pantalla cubierta (por una app a pantalla completa o por una ventana maximizada); el resto sigue reproduciéndose.
+
+**El fondo animado consume demasiada GPU**
+Baja el límite en Ajustes → Rendimiento → *Límite de FPS del fondo animado* (30 fps reduce casi a la mitad el trabajo de los vídeos de 60 fps) y prueba *Calidad de escalado de vídeo* en **Equilibrada** o **Ahorro**. Si el consumo sigue alto con la pantalla tapada, comprueba que *Pausar pantallas tapadas* esté activado.
 
 **MotionBGS bloquea la búsqueda**
 MotionBGS está detrás de Cloudflare y puede bloquear una IP completa. Si la web tampoco abre en el navegador, Aura mostrará un aviso específico: necesitas una VPN o un proxy con otra IP. No se reintenta automáticamente para no empeorar el bloqueo. Los resultados ya cargados se guardan en caché durante 20 minutos; **Actualizar** y **Reintentar** sí consultan el sitio de nuevo.

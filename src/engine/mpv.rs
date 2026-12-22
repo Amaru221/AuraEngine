@@ -13,7 +13,7 @@ use serde_json::json;
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::System::Pipes::PeekNamedPipe;
 
-use crate::config::Scaling;
+use crate::config::{Scaling, VideoQuality};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -32,6 +32,8 @@ pub struct MpvInstance {
     pub scaling: Scaling,
     pub volume: u8,
     pub muted: bool,
+    pub fps_limit: u32,
+    pub quality: VideoQuality,
     pub paused: bool,
     /// Number of engine ticks left to re-send the last pause state. This
     /// covers a command lost while mpv was starting without forcing playback
@@ -39,6 +41,12 @@ pub struct MpvInstance {
     pause_reassert: u8,
     pub key: String,
     pub last_error: Option<String>,
+}
+
+/// mpv `fps` video filter spec for a frame cap, or `None` when unlimited.
+/// The filter drops/duplicates frames so playback stays synced to audio.
+fn fps_filter(fps_limit: u32) -> Option<String> {
+    (fps_limit > 0).then(|| format!("fps={fps_limit}"))
 }
 
 fn pipe_name(key: &str) -> String {
@@ -64,6 +72,8 @@ impl MpvInstance {
         scaling: Scaling,
         volume: u8,
         muted: bool,
+        fps_limit: u32,
+        quality: VideoQuality,
     ) -> Result<Self> {
         let pipe = pipe_name(key);
         let log_file = crate::util::logs_dir().join(format!(
@@ -107,6 +117,12 @@ impl MpvInstance {
         for (name, value) in scaling.mpv_properties() {
             cmd.arg(format!("--{name}={value}"));
         }
+        for (name, value) in quality.mpv_properties() {
+            cmd.arg(format!("--{name}={value}"));
+        }
+        if let Some(filter) = fps_filter(fps_limit) {
+            cmd.arg(format!("--vf={filter}"));
+        }
 
         cmd.arg(media);
 
@@ -134,6 +150,8 @@ impl MpvInstance {
             scaling,
             volume,
             muted,
+            fps_limit,
+            quality,
             paused: false,
             pause_reassert: 0,
             key: key.to_string(),
@@ -167,6 +185,22 @@ impl MpvInstance {
                 json!(value)
             };
             self.send_command(json!(["set_property", name, parsed]));
+        }
+    }
+
+    pub fn set_fps_limit(&mut self, fps_limit: u32) {
+        self.fps_limit = fps_limit;
+        match fps_filter(fps_limit) {
+            // `vf set` replaces the whole chain; Aura never adds other filters.
+            Some(filter) => self.send_command(json!(["vf", "set", filter])),
+            None => self.send_command(json!(["vf", "remove", "fps"])),
+        }
+    }
+
+    pub fn set_quality(&mut self, quality: VideoQuality) {
+        self.quality = quality;
+        for (name, value) in quality.mpv_properties() {
+            self.send_command(json!(["set_property", name, *value]));
         }
     }
 
@@ -446,5 +480,17 @@ pub fn extract_frame(mpv: &Path, video: &Path, output: &Path, at_seconds: u64) -
         .stderr(Stdio::null())
         .status();
     matches!(status, Ok(s) if s.success()) && output.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fps_filter;
+
+    #[test]
+    fn fps_filter_is_only_added_when_limited() {
+        assert_eq!(fps_filter(0), None);
+        assert_eq!(fps_filter(30).as_deref(), Some("fps=30"));
+        assert_eq!(fps_filter(60).as_deref(), Some("fps=60"));
+    }
 }
 

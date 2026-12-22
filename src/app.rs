@@ -1125,6 +1125,8 @@ impl AuraApp {
                         scaling,
                         self.cfg.volume,
                         self.cfg.muted,
+                        self.cfg.fps_limit,
+                        self.cfg.video_quality,
                     ) {
                         Ok(()) => {
                             self.retry_counts.remove(key);

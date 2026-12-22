@@ -2,6 +2,19 @@
 
 All notable changes to Aura Engine are documented here.
 
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- Settings > Performance: configurable **frame rate limit** for animated
+  wallpapers (`fps_limit`: 0 = source rate, 24, 30 or 60 fps) and **video
+  scaling quality** (`video_quality`: high / balanced / low). High keeps the
+  previous mpv defaults (Lanczos); Balanced switches to bicubic; Low uses
+  bilinear and drops frames when the GPU falls behind. Changes apply live to
+  running wallpapers through mpv IPC and to new ones on start; existing
+  `config.json` files keep working with the previous defaults (unlimited FPS,
+  high quality).
+
 ## [1.2.0] - 2026-12-22
 
 ### Fixed

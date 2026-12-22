@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
-use crate::config::{Config, MediaKind, ParentMode, Scaling};
+use crate::config::{Config, MediaKind, ParentMode, Scaling, VideoQuality};
 use crate::platform::host::WallpaperHosts;
 use crate::platform::win::{self, MonitorInfo};
 
@@ -258,6 +258,8 @@ impl Engine {
         scaling: Scaling,
         volume: u8,
         muted: bool,
+        fps_limit: u32,
+        quality: VideoQuality,
     ) -> Result<()> {
         let mpv = self
             .mpv_path
@@ -280,7 +282,9 @@ impl Engine {
         }
         self.hosts.set_visible(key, true);
 
-        let mut instance = mpv::MpvInstance::spawn(&mpv, hwnd, path, key, scaling, volume, muted)?;
+        let mut instance = mpv::MpvInstance::spawn(
+            &mpv, hwnd, path, key, scaling, volume, muted, fps_limit, quality,
+        )?;
         if self.paused_user
             || self.paused_monitors.contains(key)
             || self.overrides.paused(&self.paused_env, key, false)
@@ -326,6 +330,18 @@ impl Engine {
     pub fn set_scaling(&mut self, key: &str, scaling: Scaling) {
         if let Some(instance) = self.instances.get_mut(key) {
             instance.set_scaling(scaling);
+        }
+    }
+
+    pub fn set_fps_limit(&mut self, fps_limit: u32) {
+        for instance in self.instances.values_mut() {
+            instance.set_fps_limit(fps_limit);
+        }
+    }
+
+    pub fn set_video_quality(&mut self, quality: VideoQuality) {
+        for instance in self.instances.values_mut() {
+            instance.set_quality(quality);
         }
     }
 

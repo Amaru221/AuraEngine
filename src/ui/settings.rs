@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
 
 use crate::app::{AuraApp, Nav};
-use crate::config::{Config, HudStyle, Lang, ParentMode, ThemePreset};
+use crate::config::{Config, FPS_LIMITS, HudStyle, Lang, ParentMode, ThemePreset, VideoQuality};
 use crate::online::Provider;
 use crate::hotkeys;
 use crate::platform::win;
@@ -510,6 +510,53 @@ impl AuraApp {
                 self.cfg.pause_on_battery = battery;
                 self.mark_dirty();
             }
+
+            row(ui, self.strings.fps_limit, self.strings.fps_limit_hint, |ui| {
+                let mut fps = self.cfg.fps_limit;
+                egui::ComboBox::from_id_salt("fps_limit")
+                    .selected_text(fps_name(self.strings, fps))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for option in FPS_LIMITS {
+                            ui.selectable_value(
+                                &mut fps,
+                                option,
+                                fps_name(self.strings, option),
+                            );
+                        }
+                    });
+                if fps != self.cfg.fps_limit {
+                    self.cfg.fps_limit = fps;
+                    self.engine.set_fps_limit(fps);
+                    self.mark_dirty();
+                }
+            });
+
+            row(
+                ui,
+                self.strings.video_quality,
+                self.strings.video_quality_hint,
+                |ui| {
+                    let mut quality = self.cfg.video_quality;
+                    egui::ComboBox::from_id_salt("video_quality")
+                        .selected_text(quality_name(self.strings, quality))
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for option in VideoQuality::all() {
+                                ui.selectable_value(
+                                    &mut quality,
+                                    option,
+                                    quality_name(self.strings, option),
+                                );
+                            }
+                        });
+                    if quality != self.cfg.video_quality {
+                        self.cfg.video_quality = quality;
+                        self.engine.set_video_quality(quality);
+                        self.mark_dirty();
+                    }
+                },
+            );
 
             row(ui, self.strings.parent_mode, self.strings.parent_hint, |ui| {
                 let mut mode = self.cfg.parent_mode;
@@ -1056,6 +1103,22 @@ fn theme_name(strings: &crate::i18n::Strings, preset: ThemePreset) -> &'static s
         ThemePreset::Midnight => strings.theme_midnight,
         ThemePreset::Light => strings.theme_light,
         ThemePreset::Custom => strings.theme_custom,
+    }
+}
+
+fn fps_name(strings: &crate::i18n::Strings, fps: u32) -> String {
+    if fps == 0 {
+        strings.fps_unlimited.to_string()
+    } else {
+        format!("{fps} fps")
+    }
+}
+
+fn quality_name(strings: &crate::i18n::Strings, quality: VideoQuality) -> &'static str {
+    match quality {
+        VideoQuality::High => strings.quality_high,
+        VideoQuality::Balanced => strings.quality_balanced,
+        VideoQuality::Low => strings.quality_low,
     }
 }
 
