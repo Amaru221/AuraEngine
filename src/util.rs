@@ -163,6 +163,7 @@ pub fn cleanup_caches() {
     // Stale partial downloads.
     for dir in [
         online_dir(),
+        cache_root().join("proxies"),
         data_root().join("updates"),
         data_root().join("downloads"),
     ] {

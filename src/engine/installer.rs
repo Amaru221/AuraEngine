@@ -169,6 +169,119 @@ fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
     Ok(target)
 }
 
+/// Downloads a portable ffmpeg build (Gyan's essentials 7z, ~35 MB) and
+/// installs `ffmpeg.exe` (and `ffprobe.exe` when present) into Aura's bin dir.
+/// Only invoked when the user asks to create 1080p proxies and ffmpeg is
+/// missing.
+pub fn install_ffmpeg(tx: Sender<InstallEvent>) {
+    if let Err(err) = install_ffmpeg_inner(&tx) {
+        let _ = tx.send(InstallEvent::Failed(format!("{err:#}")));
+    }
+}
+
+fn install_ffmpeg_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Contacting));
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("AuraEngine/1.0 (Windows)")
+        .timeout(Duration::from_secs(60))
+        .build()?;
+
+    let release: serde_json::Value = client
+        .get("https://api.github.com/repos/GyanD/codexffmpeg/releases/latest")
+        .send()
+        .context("query ffmpeg releases")?
+        .error_for_status()?
+        .json()
+        .context("parse release json")?;
+
+    let mut chosen: Option<(String, String, Option<String>)> = None;
+    if let Some(assets) = release.get("assets").and_then(|a| a.as_array()) {
+        for asset in assets {
+            let name = asset
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or_default();
+            let url = asset
+                .get("browser_download_url")
+                .and_then(|u| u.as_str())
+                .unwrap_or_default();
+            if !name.ends_with("-essentials_build.7z") || url.is_empty() {
+                continue;
+            }
+            let digest = asset
+                .get("digest")
+                .and_then(|d| d.as_str())
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .map(|d| d.to_ascii_lowercase());
+            chosen = Some((name.to_string(), url.to_string(), digest));
+            break;
+        }
+    }
+    let (asset_name, asset_url, expected_sha) =
+        chosen.context("no essentials ffmpeg asset found in the latest release")?;
+
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Downloading(asset_name)));
+    let download_dir = crate::util::data_root().join("downloads");
+    std::fs::create_dir_all(&download_dir).ok();
+    let archive = download_dir.join("ffmpeg.7z");
+    let mut response = client
+        .get(&asset_url)
+        .send()
+        .context("download ffmpeg")?
+        .error_for_status()?;
+    let total = response.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(&archive).context("create archive")?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut downloaded = 0u64;
+    loop {
+        let read = response.read(&mut buffer).context("read ffmpeg archive")?;
+        if read == 0 {
+            break;
+        }
+        use std::io::Write;
+        file.write_all(&buffer[..read])?;
+        downloaded += read as u64;
+        let _ = tx.send(InstallEvent::Progress { downloaded, total });
+    }
+    drop(file);
+
+    if let Some(expected) = expected_sha {
+        if expected.len() == 64 && expected.chars().all(|c| c.is_ascii_hexdigit()) {
+            let actual = sha256_file(&archive)?;
+            if actual != expected {
+                let _ = std::fs::remove_file(&archive);
+                return Err(anyhow!(
+                    "ffmpeg archive checksum mismatch (expected {expected}, got {actual})"
+                ));
+            }
+            log::info!("ffmpeg archive checksum verified");
+        }
+    } else {
+        log::warn!("ffmpeg release has no sha256 digest; skipping verification");
+    }
+
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Extracting));
+    let extract_dir = download_dir.join("ffmpeg-extract");
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    std::fs::create_dir_all(&extract_dir)?;
+    sevenz_rust2::decompress_file(&archive, &extract_dir).context("extract ffmpeg archive")?;
+
+    let ffmpeg = find_file(&extract_dir, "ffmpeg.exe").context("ffmpeg.exe not found in archive")?;
+    let bin_dir = crate::util::bin_dir();
+    std::fs::create_dir_all(&bin_dir)?;
+    let target = bin_dir.join("ffmpeg.exe");
+    std::fs::copy(&ffmpeg, &target).context("install ffmpeg.exe")?;
+    if let Some(ffprobe) = find_file(&extract_dir, "ffprobe.exe") {
+        std::fs::copy(&ffprobe, bin_dir.join("ffprobe.exe")).ok();
+    }
+
+    let _ = std::fs::remove_dir_all(&extract_dir);
+    let _ = std::fs::remove_file(&archive);
+
+    let _ = tx.send(InstallEvent::Done(target.clone()));
+    Ok(target)
+}
+
 fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(path).context("open mpv archive for checksum")?;

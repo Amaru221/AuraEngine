@@ -29,6 +29,8 @@ pub struct MpvInstance {
     child: Option<Child>,
     ipc: Option<Ipc>,
     pub path: PathBuf,
+    /// File mpv is actually playing: the original source or its 1080p proxy.
+    pub playback_path: PathBuf,
     pub scaling: Scaling,
     pub volume: u8,
     pub muted: bool,
@@ -68,6 +70,7 @@ impl MpvInstance {
         mpv: &Path,
         hwnd: HWND,
         media: &Path,
+        playback: &Path,
         key: &str,
         scaling: Scaling,
         volume: u8,
@@ -124,7 +127,7 @@ impl MpvInstance {
             cmd.arg(format!("--vf={filter}"));
         }
 
-        cmd.arg(media);
+        cmd.arg(playback);
 
         #[cfg(windows)]
         {
@@ -147,6 +150,7 @@ impl MpvInstance {
             child: Some(child),
             ipc,
             path: media.to_path_buf(),
+            playback_path: playback.to_path_buf(),
             scaling,
             volume,
             muted,
@@ -176,6 +180,43 @@ impl MpvInstance {
 
     pub fn set_scaling(&mut self, scaling: Scaling) {
         self.scaling = scaling;
+        for (name, value) in scaling.mpv_properties() {
+            let parsed: serde_json::Value = if *value == "yes" || *value == "no" {
+                json!(*value == "yes")
+            } else if let Ok(number) = value.parse::<f64>() {
+                json!(number)
+            } else {
+                json!(value)
+            };
+            self.send_command(json!(["set_property", name, parsed]));
+        }
+    }
+
+    /// Swaps the file being played (for example from the 4K source to its
+    /// 1080p proxy) without recreating the window or the mpv process.
+    pub fn swap_playback(&mut self, playback: &Path) {
+        if self.playback_path == playback {
+            return;
+        }
+        log::info!(
+            "mpv [{}]: swap playback {} -> {}",
+            self.key,
+            self.playback_path.display(),
+            playback.display()
+        );
+        self.playback_path = playback.to_path_buf();
+        self.send_command(json!(["loadfile", playback.to_string_lossy(), "replace"]));
+        if self.paused {
+            self.pause_reassert = 8;
+            self.send_command(json!(["set_property", "pause", true]));
+        }
+        // Re-assert per-file settings in case `loadfile` resets them to the
+        // command-line values.
+        let fps_limit = self.fps_limit;
+        let quality = self.quality;
+        let scaling = self.scaling;
+        self.set_fps_limit(fps_limit);
+        self.set_quality(quality);
         for (name, value) in scaling.mpv_properties() {
             let parsed: serde_json::Value = if *value == "yes" || *value == "no" {
                 json!(*value == "yes")

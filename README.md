@@ -36,7 +36,7 @@ UI (egui)  ──►  WorkerW (capa del escritorio)  ──►  mpv --wid  ─�
 - **Interfaz en español, inglés y francés**, seleccionable al instante en Ajustes → General.
 - **CLI completa** e **instancia única** mediante named pipe.
 - **Auto-descarga de mpv** portable desde GitHub si no está instalado.
-- **Rendimiento**: arranque/parada de mpv en segundo plano, detección de oclusión en un hilo aparte, filtros de biblioteca cacheados, miniaturas descargadas en paralelo y repintado adaptativo (la UI nunca se bloquea).
+- **Rendimiento**: arranque/parada de mpv en segundo plano, detección de oclusión en un hilo aparte, filtros de biblioteca cacheados, miniaturas descargadas en paralelo y repintado adaptativo (la UI nunca se bloquea). Incluye límite de FPS y calidad de escalado de vídeo, y **proxies 1080p bajo petición** para vídeos 4K en pantallas de 1080p o menos (se crean una vez con ffmpeg/NVENC, se guardan en caché y se usan automáticamente; el 4K original no se toca).
 
 ---
 
@@ -84,13 +84,13 @@ El instalador crea el grupo **Aura Engine** en el menú Inicio (busca "Aura Engi
 Instalación silenciosa:
 
 ```powershell
-.\aura-v1.3.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+.\aura-v1.4.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 ### Opción B — Portable
 
 ```powershell
-cd .\dist\aura-v1.3.0-windows-x64
+cd .\dist\aura-v1.4.0-windows-x64
 .\aura.exe
 ```
 
@@ -126,7 +126,7 @@ cargo build --release
 .\scripts\build-installer.ps1 -Sign  # instalador Inno Setup
 ```
 
-Genera `dist\aura-v1.3.0-windows-x64.zip` y `dist\aura-v1.3.0-windows-x64-setup.exe`.
+Genera `dist\aura-v1.4.0-windows-x64.zip` y `dist\aura-v1.4.0-windows-x64-setup.exe`.
 El instalador necesita [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install --id JRSoftware.InnoSetup -e`).
 
@@ -181,6 +181,9 @@ apply <archivo>      Aplica un vídeo o imagen
 pause | resume       Pausa / reanuda
 toggle-pause         Alterna la pausa
 stop                 Detiene y restaura el fondo original
+proxy <archivo>      Crea un proxy 1080p para un vídeo 4K
+proxy-all            Crea proxies 1080p para los vídeos de la biblioteca
+proxies-clear        Borra todos los proxies 1080p generados
 switcher             Abre/cierra el selector rápido
 show                 Muestra la ventana
 settings             Abre Ajustes
@@ -261,6 +264,8 @@ La búsqueda por texto es global; al escribir una búsqueda se vuelve a la categ
 | --- | --- |
 | `%APPDATA%\Aura\config.json` | Configuración y asignaciones por monitor |
 | `%LOCALAPPDATA%\Aura\bin\mpv.exe` | mpv portable descargado |
+| `%LOCALAPPDATA%\Aura\bin\ffmpeg.exe` | ffmpeg portable opcional para crear proxies 1080p |
+| `%LOCALAPPDATA%\Aura\cache\proxies` | Proxies 1080p generados (`index.json` + `.mp4`) |
 | `%LOCALAPPDATA%\Aura\cache\thumbs` | Miniaturas |
 | `%LOCALAPPDATA%\Aura\cache\online` | Resultados de MotionBGS en caché (20 min) |
 | `%LOCALAPPDATA%\Aura\wallpapers\online` | Descargas de los catálogos |
@@ -282,7 +287,7 @@ Ajustes → Motor: comprueba que mpv está detectado. Usa *Descargar mpv* o indi
 Desactiva *Pausar pantallas tapadas* o *Pausar en juegos a pantalla completa* en Ajustes → Rendimiento. La pausa automática es por pantalla: solo se detiene el fondo de la pantalla cubierta (por una app a pantalla completa o por una ventana maximizada); el resto sigue reproduciéndose.
 
 **El fondo animado consume demasiada GPU**
-Baja el límite en Ajustes → Rendimiento → *Límite de FPS del fondo animado* (30 fps reduce casi a la mitad el trabajo de los vídeos de 60 fps) y prueba *Calidad de escalado de vídeo* en **Equilibrada** o **Ahorro**. Si el consumo sigue alto con la pantalla tapada, comprueba que *Pausar pantallas tapadas* esté activado.
+La mayor parte del consumo en fondos 4K es la decodificación de vídeo. Lo más eficaz es crear un **proxy 1080p** (Ajustes → Proxy 1080p, o el chip `+ Proxy 1080p` de la tarjeta en Biblioteca): se genera una vez y se usa automáticamente en pantallas de 1080p o menos. Como alternativa, baja *Límite de FPS* (solo limita los fotogramas mostrados, no la decodificación) o *Calidad de escalado*. Si el consumo sigue alto con la pantalla tapada, comprueba que *Pausar pantallas tapadas* esté activado.
 
 **MotionBGS bloquea la búsqueda**
 MotionBGS está detrás de Cloudflare y puede bloquear una IP completa. Si la web tampoco abre en el navegador, Aura mostrará un aviso específico: necesitas una VPN o un proxy con otra IP. No se reintenta automáticamente para no empeorar el bloqueo. Los resultados ya cargados se guardan en caché durante 20 minutos; **Actualizar** y **Reintentar** sí consultan el sitio de nuevo.

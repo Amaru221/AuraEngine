@@ -6,6 +6,7 @@ use egui::{Color32, RichText, Stroke, Vec2};
 use crate::app::{AuraApp, Nav};
 use crate::config::{Config, FPS_LIMITS, HudStyle, Lang, ParentMode, ThemePreset, VideoQuality};
 use crate::online::Provider;
+use crate::proxy;
 use crate::hotkeys;
 use crate::platform::win;
 use crate::theme;
@@ -76,6 +77,11 @@ impl AuraApp {
                 if matches(self.strings.settings_performance) {
                     any = true;
                     self.settings_performance(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_proxies) {
+                    any = true;
+                    self.settings_proxies(ui);
                     ui.add_space(12.0);
                 }
                 if matches(self.strings.settings_audio) {
@@ -590,6 +596,216 @@ impl AuraApp {
                     .size(11.0)
                     .color(theme::muted()),
             );
+        });
+    }
+
+    fn settings_proxies(&mut self, ui: &mut egui::Ui) {
+        section_card(ui, self.strings.settings_proxies, |ui| {
+            ui.label(
+                RichText::new(self.strings.proxy_intro)
+                    .size(11.5)
+                    .color(theme::muted()),
+            );
+            ui.add_space(6.0);
+
+            let mut enabled = self.cfg.proxy_enabled;
+            if row_checkbox(
+                ui,
+                self.strings.proxy_enabled,
+                self.strings.proxy_enabled_hint,
+                &mut enabled,
+            ) {
+                self.cfg.proxy_enabled = enabled;
+                self.mark_dirty();
+                self.sync_proxy_playback(None);
+            }
+
+            ui.add_space(10.0);
+            let ffmpeg_ready = self.ffmpeg_path.is_some();
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                let color = if ffmpeg_ready {
+                    Color32::from_rgb(96, 210, 150)
+                } else {
+                    Color32::from_rgb(240, 180, 90)
+                };
+                ui.painter().circle_filled(rect.center(), 4.0, color);
+                ui.label(
+                    RichText::new(if ffmpeg_ready {
+                        self.strings.proxy_ffmpeg_ready
+                    } else {
+                        self.strings.proxy_ffmpeg_missing
+                    })
+                    .size(12.0)
+                    .color(theme::text()),
+                );
+                if ffmpeg_ready {
+                    if let Some(encoder) = &self.ffmpeg_encoder {
+                        let text = format!(
+                            "{}: {}",
+                            self.strings.proxy_encoder,
+                            proxy::encoder_label(encoder)
+                        );
+                        egui::Frame::NONE
+                            .fill(theme::card())
+                            .stroke(Stroke::new(1.0_f32, theme::border()))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(text).size(11.0).color(theme::text()),
+                                );
+                            });
+                    } else if self.ffmpeg_detecting() {
+                        ui.label(
+                            RichText::new(self.strings.proxy_detecting)
+                                .size(11.0)
+                                .color(theme::muted()),
+                        );
+                    }
+                }
+            });
+            if let Some(path) = self.ffmpeg_path.clone() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(path.display().to_string())
+                            .size(11.0)
+                            .color(theme::muted()),
+                    )
+                    .truncate(),
+                );
+            } else {
+                ui.label(
+                    RichText::new(self.strings.proxy_ffmpeg_missing_hint)
+                        .size(11.0)
+                        .color(theme::muted()),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if !ffmpeg_ready
+                    && ui
+                        .add_enabled(
+                            !self.ffmpeg_installing,
+                            egui::Button::new(self.strings.proxy_download_ffmpeg),
+                        )
+                        .clicked()
+                {
+                    self.start_ffmpeg_install();
+                }
+                if ui.button(self.strings.proxy_choose_ffmpeg).clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("ffmpeg", &["exe"])
+                        .pick_file()
+                    {
+                        self.cfg.ffmpeg_path = Some(path);
+                        self.refresh_ffmpeg();
+                        self.mark_dirty();
+                    }
+                }
+                if self.ffmpeg_installing {
+                    ui.add(
+                        egui::ProgressBar::new(if self.ffmpeg_install_progress.1 > 0 {
+                            self.ffmpeg_install_progress.0 as f32
+                                / self.ffmpeg_install_progress.1 as f32
+                        } else {
+                            0.0
+                        })
+                        .desired_width(190.0)
+                        .text(self.ffmpeg_install_stage.clone()),
+                    );
+                }
+            });
+
+            ui.add_space(10.0);
+            let proxy_running = self.proxy_busy();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        ffmpeg_ready && self.proxy_batch.is_none(),
+                        egui::Button::new(self.strings.proxy_generate_all),
+                    )
+                    .on_disabled_hover_text(self.strings.proxy_ffmpeg_missing_hint)
+                    .clicked()
+                {
+                    self.start_proxy_batch();
+                }
+                if proxy_running && ui.button(self.strings.cancel).clicked() {
+                    self.cancel_proxies();
+                }
+            });
+            if let Some(batch) = self.proxy_batch.clone() {
+                let active_fraction =
+                    self.proxy_active.as_ref().map(|(_, f)| *f).unwrap_or(0.0);
+                let fraction = ((batch.processed as f32 + active_fraction)
+                    / batch.total.max(1) as f32)
+                    .clamp(0.0, 1.0);
+                let text = if let Some((source, item_fraction)) = &self.proxy_active {
+                    let name = source
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    format!(
+                        "{} {}/{} · {} {:.0}%",
+                        self.strings.proxy_processing,
+                        batch.processed + 1,
+                        batch.total,
+                        crate::ui::library::truncate(&name, 34),
+                        item_fraction * 100.0
+                    )
+                } else {
+                    format!(
+                        "{} {}/{}",
+                        self.strings.proxy_processing,
+                        batch.processed,
+                        batch.total
+                    )
+                };
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(ui.available_width().min(460.0))
+                        .text(text),
+                );
+            }
+
+            ui.add_space(6.0);
+            let count = self.proxies.len();
+            let bytes = self.proxies.total_bytes();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {} · {}",
+                        count,
+                        self.strings.proxy_word_plural,
+                        crate::util::human_size(bytes)
+                    ))
+                    .size(11.5)
+                    .color(theme::muted()),
+                );
+                if count > 0 && !proxy_running {
+                    if self.confirm_clear_proxies {
+                        ui.label(
+                            RichText::new(self.strings.proxy_clear_confirm)
+                                .size(11.5)
+                                .color(theme::text()),
+                        );
+                        if ui.button(self.strings.proxy_clear_yes).clicked() {
+                            self.clear_proxies();
+                        }
+                        if ui.button(self.strings.cancel).clicked() {
+                            self.confirm_clear_proxies = false;
+                        }
+                    } else {
+                        if ui.button(self.strings.proxy_clear).clicked() {
+                            self.confirm_clear_proxies = true;
+                        }
+                        if ui.button(self.strings.reveal).clicked() {
+                            crate::util::open_path(&proxy::ProxyStore::dir());
+                        }
+                    }
+                }
+            });
         });
     }
 

@@ -15,6 +15,22 @@ All notable changes to Aura Engine are documented here.
   `config.json` files keep working with the previous defaults (unlimited FPS,
   high quality).
 
+## [1.4.0] - 2026-12-22
+
+### Added
+
+- **1080p proxies for 4K videos** (Settings > 1080p proxy): on-demand downscaled
+  copies stored in `%LOCALAPPDATA%\Aura\cache\proxies` and used automatically on
+  screens of 1920×1080 or smaller, cutting 4K decoding GPU usage roughly 4× on
+  1080p displays (the original 4K file is never modified). Each video card in the
+  Library shows a `+ Proxy 1080p` chip (progress while building, filled
+  `PROXY 1080p` when ready; click again to delete it), multi-selection can queue
+  selected videos, and Settings > 1080p proxy offers library-wide generation,
+  progress/cancel, cache stats and cleanup. ffmpeg is optional: Aura detects it
+  or downloads a portable build (~35 MB) on request, picks NVENC/QSV/AMF when
+  available (libx264 fallback), and hot-swaps running wallpapers to the proxy
+  via mpv IPC. New CLI commands: `proxy <file>`, `proxy-all`, `proxies-clear`.
+
 ## [1.2.0] - 2026-12-22
 
 ### Fixed

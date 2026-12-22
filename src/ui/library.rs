@@ -11,6 +11,7 @@ use crate::app::{
     ApplyMenuState, AuraApp, DeleteConfirmState, Filter, SortOrder,
 };
 use crate::config::MediaKind;
+use crate::proxy::ProxyUiState;
 use crate::scanner::MediaItem;
 use crate::theme;
 use crate::ui::page_header;
@@ -254,6 +255,19 @@ impl AuraApp {
                         self.info(self.strings.toast_favorite_added);
                     }
                 }
+                let selected_videos: Vec<std::path::PathBuf> = self
+                    .selection
+                    .iter()
+                    .filter(|path| MediaKind::is_video_path(path))
+                    .cloned()
+                    .collect();
+                if !selected_videos.is_empty()
+                    && ui.button(self.strings.proxy_create_action).clicked()
+                {
+                    for path in selected_videos {
+                        self.start_proxy_for(path);
+                    }
+                }
                 if ui.button(self.strings.clear_selection).clicked() {
                     self.selection.clear();
                 }
@@ -314,6 +328,14 @@ impl AuraApp {
 
         let (rect, _) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
         let selected = self.selection.contains(&item.path);
+        let proxy_state = (item.kind == MediaKind::Video).then(|| self.proxy_state(&item.path));
+        let proxy_tooltip = match proxy_state {
+            Some(ProxyUiState::Available) => self.strings.proxy_tooltip_create,
+            Some(ProxyUiState::Queued) => self.strings.proxy_tooltip_queued,
+            Some(ProxyUiState::Building(_)) => self.strings.proxy_tooltip_building,
+            Some(ProxyUiState::Ready) => self.strings.proxy_tooltip_ready,
+            None => "",
+        };
         let info = CardInfo {
             name: &item.name,
             subtitle,
@@ -336,6 +358,12 @@ impl AuraApp {
                 unfavorite: self.strings.unfavorite,
                 delete: self.strings.delete,
             },
+            proxy: proxy_state,
+            proxy_label: self.strings.proxy_chip,
+            proxy_ready_label: self.strings.proxy_badge,
+            proxy_queued_label: self.strings.proxy_queued_chip,
+            proxy_building_label: self.strings.proxy_building_chip,
+            proxy_tooltip,
         };
         let mut tooltip = format!("{}\n{}", item.name, crate::util::human_size(item.size));
         if !displays.is_empty() {
@@ -349,9 +377,18 @@ impl AuraApp {
         }
 
         let result = draw_card(ui, rect, &self.thumbs, &info);
-        let action_fired =
-            result.apply_clicked || result.favorite_clicked || result.delete_clicked;
+        let action_fired = result.apply_clicked
+            || result.favorite_clicked
+            || result.delete_clicked
+            || result.proxy_clicked;
 
+        if result.proxy_clicked {
+            match proxy_state {
+                Some(ProxyUiState::Available) => self.start_proxy_for(item.path.clone()),
+                Some(ProxyUiState::Ready) => self.remove_proxy(&item.path),
+                _ => {}
+            }
+        }
         if result.favorite_clicked {
             self.toggle_favorite(&item.path);
             let toast = if self.favorites.contains(&item.path) {
@@ -441,6 +478,13 @@ pub struct CardInfo<'a> {
     pub downloading: Option<(u64, u64)>,
     pub downloading_label: &'a str,
     pub labels: CardLabels<'a>,
+    /// 1080p proxy chip state; `None` hides it (images, remote cards).
+    pub proxy: Option<ProxyUiState>,
+    pub proxy_label: &'a str,
+    pub proxy_ready_label: &'a str,
+    pub proxy_queued_label: &'a str,
+    pub proxy_building_label: &'a str,
+    pub proxy_tooltip: &'a str,
 }
 
 /// Result of clicking inside a card. `response` is the main card click area;
@@ -450,6 +494,7 @@ pub struct CardResult {
     pub apply_clicked: bool,
     pub favorite_clicked: bool,
     pub delete_clicked: bool,
+    pub proxy_clicked: bool,
     pub apply_anchor: Rect,
     pub delete_anchor: Rect,
 }
@@ -550,6 +595,16 @@ pub fn draw_card(
         Vec2::new(rect.width() - 2.0, CARD_H - 2.0),
     );
     let actions_enabled = info.downloading.is_none();
+    // Kind badge (top-left, shifted right when the selection check is shown).
+    let badge_left = if info.selected {
+        image_rect.left() + 34.0
+    } else {
+        image_rect.left() + 8.0
+    };
+    let badge_rect = Rect::from_min_size(
+        egui::pos2(badge_left, image_rect.top() + 8.0),
+        Vec2::new(58.0, 18.0),
+    );
     let heart_rect = Rect::from_center_size(
         egui::pos2(image_rect.right() - 22.0, image_rect.top() + 22.0),
         Vec2::splat(30.0),
@@ -637,6 +692,58 @@ pub fn draw_card(
         .as_ref()
         .is_some_and(|response| super::activated(ui, response));
 
+    // Proxy chip sits next to the kind badge: "+ Proxy 1080p" when available,
+    // progress while building and a filled "PROXY 1080p" badge when ready.
+    let proxy_rect_and_response = info.proxy.map(|state| {
+        let font = FontId::proportional(10.5);
+        let text = match state {
+            ProxyUiState::Available => format!("+ {}", info.proxy_label),
+            ProxyUiState::Queued => info.proxy_queued_label.to_string(),
+            ProxyUiState::Building(fraction) => format!(
+                "{} {}%",
+                info.proxy_building_label,
+                (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
+            ),
+            ProxyUiState::Ready => info.proxy_ready_label.to_string(),
+        };
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(text, font, Color32::WHITE)
+            .size()
+            .x;
+        let width = (text_w + 14.0).max(24.0);
+        let rect = Rect::from_min_size(
+            egui::pos2(badge_rect.right() + 4.0, badge_rect.top()),
+            Vec2::new(width, 18.0),
+        );
+        let actionable = matches!(state, ProxyUiState::Available | ProxyUiState::Ready);
+        let response = actions_enabled.then(|| {
+            let response = ui.interact(
+                rect,
+                egui::Id::new(("aura-card-proxy", info.thumb_key)),
+                if actionable { Sense::click() } else { Sense::hover() },
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info.proxy_tooltip)
+            });
+            let response = response.on_hover_text(info.proxy_tooltip);
+            if actionable {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            } else {
+                response
+            }
+        });
+        (rect, state, response)
+    });
+    let proxy_clicked = proxy_rect_and_response
+        .as_ref()
+        .is_some_and(|(_, state, response)| {
+            matches!(state, ProxyUiState::Available | ProxyUiState::Ready)
+                && response
+                    .as_ref()
+                    .is_some_and(|response| super::activated(ui, response))
+        });
+
     let painter = ui.painter();
     let radius = CARD_RADIUS as u8;
     painter.rect_filled(rect, radius, theme::card());
@@ -701,15 +808,6 @@ pub fn draw_card(
     }
 
     // Kind badge (top-left, shifted right when the selection check is shown).
-    let badge_left = if info.selected {
-        image_rect.left() + 34.0
-    } else {
-        image_rect.left() + 8.0
-    };
-    let badge_rect = Rect::from_min_size(
-        egui::pos2(badge_left, image_rect.top() + 8.0),
-        Vec2::new(58.0, 18.0),
-    );
     painter.rect_filled(
         badge_rect,
         5,
@@ -730,6 +828,104 @@ pub fn draw_card(
             Color32::from_rgb(226, 230, 238)
         },
     );
+
+    if let Some((chip_rect, state, response)) = &proxy_rect_and_response {
+        let hovered = response.as_ref().is_some_and(|response| response.hovered());
+        let focused = response.as_ref().is_some_and(|response| response.has_focus());
+        let font = FontId::proportional(10.5);
+        let text = match state {
+            ProxyUiState::Available => format!("+ {}", info.proxy_label),
+            ProxyUiState::Queued => info.proxy_queued_label.to_string(),
+            ProxyUiState::Building(fraction) => format!(
+                "{} {}%",
+                info.proxy_building_label,
+                (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
+            ),
+            ProxyUiState::Ready => info.proxy_ready_label.to_string(),
+        };
+        match state {
+            ProxyUiState::Available => {
+                painter.rect_filled(
+                    *chip_rect,
+                    5,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 170),
+                );
+                if hovered || focused {
+                    painter.rect_stroke(
+                        *chip_rect,
+                        5,
+                        Stroke::new(1.0_f32, info.accent),
+                        StrokeKind::Inside,
+                    );
+                }
+                painter.text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    if hovered || focused {
+                        info.accent
+                    } else {
+                        info.accent.gamma_multiply(0.88)
+                    },
+                );
+            }
+            ProxyUiState::Queued => {
+                painter.rect_filled(
+                    *chip_rect,
+                    5,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 170),
+                );
+                painter.text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    Color32::from_white_alpha(185),
+                );
+            }
+            ProxyUiState::Building(fraction) => {
+                painter.rect_filled(
+                    *chip_rect,
+                    5,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 195),
+                );
+                let filled = chip_rect.width() * fraction.clamp(0.0, 1.0);
+                if filled > 4.0 {
+                    let fill_rect = Rect::from_min_size(
+                        chip_rect.min + Vec2::splat(1.0),
+                        Vec2::new(filled - 2.0, chip_rect.height() - 2.0),
+                    );
+                    painter.rect_filled(fill_rect, 4, info.accent.gamma_multiply(0.5));
+                }
+                painter.text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    Color32::WHITE,
+                );
+            }
+            ProxyUiState::Ready => {
+                painter.rect_filled(*chip_rect, 5, info.accent);
+                if focused {
+                    painter.rect_stroke(
+                        chip_rect.expand(1.5),
+                        6,
+                        Stroke::new(1.5_f32, theme::text()),
+                        StrokeKind::Outside,
+                    );
+                }
+                painter.text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    theme::contrast_on(info.accent),
+                );
+            }
+        }
+    }
 
     if info.selected {
         let check_center = egui::pos2(image_rect.left() + 17.0, image_rect.top() + 17.0);
@@ -969,6 +1165,7 @@ pub fn draw_card(
         apply_clicked,
         favorite_clicked,
         delete_clicked,
+        proxy_clicked,
         apply_anchor: apply_rect,
         delete_anchor: delete_rect,
     }

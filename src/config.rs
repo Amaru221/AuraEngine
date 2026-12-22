@@ -310,6 +310,10 @@ pub struct Config {
     pub parent_mode: ParentMode,
 
     pub mpv_path: Option<PathBuf>,
+    /// Optional user-selected ffmpeg executable used to create 1080p proxies.
+    pub ffmpeg_path: Option<PathBuf>,
+    /// Use existing 1080p proxies on screens of 1920x1080 or smaller.
+    pub proxy_enabled: bool,
     pub wallhaven_api_key: String,
     pub pexels_api_key: String,
 
@@ -358,6 +362,8 @@ impl Default for Config {
             hud_style: HudStyle::Grid,
             parent_mode: ParentMode::Auto,
             mpv_path: None,
+            ffmpeg_path: None,
+            proxy_enabled: true,
             wallhaven_api_key: String::new(),
             pexels_api_key: String::new(),
             restore_on_exit: false,
@@ -639,6 +645,8 @@ mod tests {
         let cfg = parse_config(r#"{"volume": 30}"#).expect("legacy config");
         assert_eq!(cfg.fps_limit, 0);
         assert_eq!(cfg.video_quality, VideoQuality::High);
+        assert_eq!(cfg.ffmpeg_path, None);
+        assert!(cfg.proxy_enabled);
     }
 
     #[test]

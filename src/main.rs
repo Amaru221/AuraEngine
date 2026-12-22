@@ -8,6 +8,7 @@ mod hotkeys;
 mod i18n;
 mod online;
 mod platform;
+mod proxy;
 mod scanner;
 mod theme;
 mod tray;

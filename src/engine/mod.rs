@@ -255,6 +255,7 @@ impl Engine {
         &mut self,
         key: &str,
         path: &Path,
+        playback: &Path,
         scaling: Scaling,
         volume: u8,
         muted: bool,
@@ -283,7 +284,7 @@ impl Engine {
         self.hosts.set_visible(key, true);
 
         let mut instance = mpv::MpvInstance::spawn(
-            &mpv, hwnd, path, key, scaling, volume, muted, fps_limit, quality,
+            &mpv, hwnd, path, playback, key, scaling, volume, muted, fps_limit, quality,
         )?;
         if self.paused_user
             || self.paused_monitors.contains(key)
@@ -330,6 +331,19 @@ impl Engine {
     pub fn set_scaling(&mut self, key: &str, scaling: Scaling) {
         if let Some(instance) = self.instances.get_mut(key) {
             instance.set_scaling(scaling);
+        }
+    }
+
+    /// File currently played by the mpv instance of `key` (source or proxy).
+    pub fn playback_path(&self, key: &str) -> Option<PathBuf> {
+        self.instances.get(key).map(|instance| instance.playback_path.clone())
+    }
+
+    /// Swaps the played file of an already running screen without restarting
+    /// its mpv process.
+    pub fn swap_playback(&mut self, key: &str, playback: &Path) {
+        if let Some(instance) = self.instances.get_mut(key) {
+            instance.swap_playback(playback);
         }
     }
 

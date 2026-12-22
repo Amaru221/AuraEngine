@@ -28,6 +28,10 @@ const COMMANDS: &[&str] = &[
     "apply",
     "rescan",
     "install-mpv",
+    "install-ffmpeg",
+    "proxy",
+    "proxy-all",
+    "proxies-clear",
     "set-wallpaper",
     "search-motionbgs",
     "download-motionbgs",
@@ -89,6 +93,17 @@ pub fn run(args: &[String]) {
         "status" => print_status(),
         "doctor" => print_doctor(),
         "install-mpv" => install_mpv(),
+        "install-ffmpeg" => install_ffmpeg(),
+        "proxy" => {
+            let path = args.get(1).cloned().unwrap_or_default();
+            if path.is_empty() {
+                util::console_err("usage: aura proxy <file>");
+                return;
+            }
+            forward(&format!("proxy|{path}"));
+        }
+        "proxy-all" => forward("proxy-all"),
+        "proxies-clear" => forward("proxies-clear"),
         "motionbgs" => {
             let category = args.get(1).map(String::as_str).unwrap_or("all");
             forward(&format!("motionbgs|{category}"));
@@ -255,6 +270,37 @@ fn install_mpv() {
     }
 }
 
+fn install_ffmpeg() {
+    use crate::engine::installer::{self, InstallEvent};
+    util::console_out("Resolving the latest portable ffmpeg build...");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::spawn(move || installer::install_ffmpeg(tx));
+
+    let mut last_percent = u64::MAX;
+    while let Ok(event) = rx.recv() {
+        match event {
+            InstallEvent::Stage(stage) => util::console_out(&installer::stage_text(&stage)),
+            InstallEvent::Progress { downloaded, total } => {
+                if total > 0 {
+                    let percent = downloaded * 100 / total;
+                    if percent != last_percent && percent % 10 == 0 {
+                        util::console_out(&format!("  {percent}%"));
+                        last_percent = percent;
+                    }
+                }
+            }
+            InstallEvent::Done(path) => {
+                util::console_out(&format!("Installed: {}", path.display()));
+                return;
+            }
+            InstallEvent::Failed(error) => {
+                util::console_err(&format!("Installation failed: {error}"));
+                return;
+            }
+        }
+    }
+}
+
 fn print_status() {
     let cfg = Config::load();
     let running = ipc::exists();
@@ -314,6 +360,18 @@ fn print_doctor() {
         ));
     }
     report.push_str(&format!(
+        "ffmpeg: {}\n",
+        crate::proxy::resolve_ffmpeg(cfg.ffmpeg_path.as_deref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "not installed (needed for 1080p proxies)".into())
+    ));
+    let proxies = crate::proxy::ProxyStore::load();
+    report.push_str(&format!(
+        "proxies: {} entries, {:.1} MB\n",
+        proxies.len(),
+        proxies.total_bytes() as f64 / (1024.0 * 1024.0)
+    ));
+    report.push_str(&format!(
         "Autostart: {}\nMonitors: {}\nDesktop wallpaper API monitors: {}\n",
         if win::autostart_enabled() { "enabled" } else { "disabled" },
         monitors.len(),
@@ -362,6 +420,10 @@ COMMANDS:
   quit             Exit Aura Engine
   status           Print the current state
   doctor           Print diagnostics (monitors, mpv, desktop layer)
+  install-ffmpeg   Download a portable ffmpeg build for 1080p proxies
+  proxy <file>     Create a 1080p proxy for a 4K video
+  proxy-all        Create 1080p proxies for the library
+  proxies-clear    Delete all generated 1080p proxies
   motionbgs <categoria>       Abre Explorar en una categoria de MotionBGS
   search-motionbgs <query> [--category id]    Busca en MotionBGS
   download-motionbgs <query> [--category id]  Descarga el primer resultado

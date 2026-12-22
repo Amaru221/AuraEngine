@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use crate::hotkeys::{self, HotkeyAction, Hotkeys};
 use crate::i18n::{self, Strings};
 use crate::online::{self, MotionBgsCategory, Provider, RemoteItem, SearchError};
 use crate::platform::{ipc, static_wallpaper, win};
+use crate::proxy::{self, ProxyEvent, ProxyJob, ProxyStore, ProxyUiState};
 use crate::update::{self, UpdateEvent, UpdateInfo};
 use crate::scanner::thumbs::{self, ThumbRequest, ThumbResult};
 use crate::scanner::{self, MediaItem, ScanEvent};
@@ -104,6 +105,16 @@ pub enum DownloadEvent {
     },
 }
 
+/// Progress of a library-wide 1080p proxy generation run.
+#[derive(Clone, Debug)]
+pub struct ProxyBatch {
+    pub total: usize,
+    pub processed: usize,
+    pub created: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
 /// Styled popover opened from a card's Apply button.
 #[derive(Clone)]
 pub struct ApplyMenuState {
@@ -181,6 +192,24 @@ pub struct AuraApp {
     pub installing: bool,
     pub install_stage: String,
     pub install_progress: (u64, u64),
+
+    /// Persistent index of generated 1080p proxies.
+    pub proxies: ProxyStore,
+    pub ffmpeg_path: Option<PathBuf>,
+    pub ffmpeg_encoder: Option<String>,
+    ffmpeg_rx: Option<Receiver<Option<String>>>,
+    pub ffmpeg_installing: bool,
+    ffmpeg_install_rx: Option<Receiver<InstallEvent>>,
+    pub ffmpeg_install_stage: String,
+    pub ffmpeg_install_progress: (u64, u64),
+    proxy_job_tx: Sender<ProxyJob>,
+    proxy_ev_rx: Receiver<ProxyEvent>,
+    pub proxy_queue: VecDeque<PathBuf>,
+    /// Active job: source and progress in 0..=1.
+    pub proxy_active: Option<(PathBuf, f32)>,
+    proxy_cancel: Option<Arc<AtomicBool>>,
+    pub proxy_batch: Option<ProxyBatch>,
+    pub confirm_clear_proxies: bool,
 
     pub accent: Color32,
     /// Wallpaper accent extraction runs off the UI thread; `accent_seq`
@@ -495,6 +524,9 @@ impl AuraApp {
             })
             .ok();
 
+        let proxies = ProxyStore::load();
+        let (proxy_job_tx, proxy_ev_rx) = proxy::spawn_worker();
+
         let mut app = Self {
             engine,
             monitors,
@@ -538,6 +570,21 @@ impl AuraApp {
             installing: false,
             install_stage: String::new(),
             install_progress: (0, 0),
+            proxies,
+            ffmpeg_path: None,
+            ffmpeg_encoder: None,
+            ffmpeg_rx: None,
+            ffmpeg_installing: false,
+            ffmpeg_install_rx: None,
+            ffmpeg_install_stage: String::new(),
+            ffmpeg_install_progress: (0, 0),
+            proxy_job_tx,
+            proxy_ev_rx,
+            proxy_queue: VecDeque::new(),
+            proxy_active: None,
+            proxy_cancel: None,
+            proxy_batch: None,
+            confirm_clear_proxies: false,
             accent: configured_accent,
             accent_tx,
             accent_rx,
@@ -627,6 +674,7 @@ impl AuraApp {
         // start that raced the first OpenGL frame and flashed the white
         // default window background.
 
+        app.refresh_ffmpeg();
         app.rescan();
         app.init_updates(&cc.egui_ctx);
 
@@ -1119,9 +1167,11 @@ impl AuraApp {
 
             let success = match kind {
                 MediaKind::Video => {
+                    let playback = self.playback_path_for(&monitor, path);
                     match self.engine.start_video(
                         key,
                         path,
+                        &playback,
                         scaling,
                         self.cfg.volume,
                         self.cfg.muted,
@@ -1252,6 +1302,7 @@ impl AuraApp {
         self.cfg.favorites.retain(|favorite| favorite != path);
         self.selection.remove(path);
         self.items.retain(|item| item.path != path);
+        self.proxies.remove(path);
 
         let monitors = self.monitors.clone();
         for monitor in &monitors {
@@ -1811,6 +1862,425 @@ impl AuraApp {
     }
 
     // -----------------------------------------------------------------------
+    // 1080p proxies & ffmpeg
+    // -----------------------------------------------------------------------
+
+    /// Resolves ffmpeg and starts (re)detecting the best H.264 encoder off the
+    /// UI thread. Safe to call whenever `cfg.ffmpeg_path` changes.
+    pub fn refresh_ffmpeg(&mut self) {
+        let path = proxy::resolve_ffmpeg(self.cfg.ffmpeg_path.as_deref());
+        let changed = path != self.ffmpeg_path;
+        self.ffmpeg_path = path;
+        if !changed && (self.ffmpeg_rx.is_some() || self.ffmpeg_encoder.is_some()) {
+            return;
+        }
+        self.ffmpeg_encoder = None;
+        self.ffmpeg_rx = None;
+        if let Some(ffmpeg) = self.ffmpeg_path.clone() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            self.ffmpeg_rx = Some(rx);
+            std::thread::Builder::new()
+                .name("aura-ffmpeg-info".into())
+                .spawn(move || {
+                    let _ = tx.send(proxy::detect_encoder(&ffmpeg));
+                })
+                .ok();
+        }
+    }
+
+    pub fn ffmpeg_detecting(&self) -> bool {
+        self.ffmpeg_rx.is_some()
+    }
+
+    pub fn start_ffmpeg_install(&mut self) {
+        if self.ffmpeg_installing {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        self.ffmpeg_install_rx = Some(rx);
+        self.ffmpeg_installing = true;
+        self.ffmpeg_install_stage = self.strings.install_contacting.to_string();
+        self.ffmpeg_install_progress = (0, 0);
+        std::thread::Builder::new()
+            .name("aura-ffmpeg-install".into())
+            .spawn(move || installer::install_ffmpeg(tx))
+            .ok();
+    }
+
+    fn poll_ffmpeg(&mut self) {
+        if let Some(rx) = &self.ffmpeg_rx {
+            if let Ok(encoder) = rx.try_recv() {
+                log::info!("ffmpeg encoder detected: {:?}", encoder);
+                self.ffmpeg_encoder = encoder;
+                self.ffmpeg_rx = None;
+            }
+        }
+        let events: Vec<InstallEvent> = match &self.ffmpeg_install_rx {
+            Some(rx) => {
+                let mut events = Vec::new();
+                while let Ok(event) = rx.try_recv() {
+                    events.push(event);
+                }
+                events
+            }
+            None => return,
+        };
+        for event in events {
+            match event {
+                InstallEvent::Stage(stage) => {
+                    self.ffmpeg_install_stage = match stage {
+                        installer::InstallStage::Contacting => {
+                            self.strings.install_contacting.to_string()
+                        }
+                        installer::InstallStage::Downloading(asset) => {
+                            format!("{} {asset}", self.strings.install_downloading)
+                        }
+                        installer::InstallStage::Extracting => {
+                            self.strings.install_extracting.to_string()
+                        }
+                    };
+                }
+                InstallEvent::Progress { downloaded, total } => {
+                    self.ffmpeg_install_progress = (downloaded, total);
+                }
+                InstallEvent::Done(path) => {
+                    self.cfg.ffmpeg_path = Some(path);
+                    self.refresh_ffmpeg();
+                    self.ffmpeg_installing = false;
+                    self.ffmpeg_install_rx = None;
+                    self.mark_dirty();
+                    self.info(self.strings.toast_ffmpeg_installed);
+                }
+                InstallEvent::Failed(error) => {
+                    self.ffmpeg_installing = false;
+                    self.ffmpeg_install_rx = None;
+                    self.error(format!("{}: {error}", self.strings.download_failed));
+                }
+            }
+        }
+    }
+
+    /// Playback file for `source` on `monitor`: its 1080p proxy when enabled
+    /// and the screen is 1080p or smaller, otherwise the original.
+    fn playback_path_for(&self, monitor: &win::MonitorInfo, source: &Path) -> PathBuf {
+        if self.cfg.proxy_enabled
+            && proxy::monitor_fits_proxy(monitor.rect.width(), monitor.rect.height())
+        {
+            if let Some(proxy_path) = self.proxies.proxy_path(source) {
+                return proxy_path;
+            }
+        }
+        source.to_path_buf()
+    }
+
+    /// Hot-swaps running mpv instances whose desired playback file changed
+    /// (proxy created/deleted, toggle changed, screen changed).
+    pub fn sync_proxy_playback(&mut self, source: Option<&Path>) {
+        let running = self.engine.running();
+        for (key, logical, _paused) in running {
+            if let Some(source) = source {
+                if logical != source {
+                    continue;
+                }
+            }
+            let Some(monitor) = self.monitors.iter().find(|m| m.key == key).cloned() else {
+                continue;
+            };
+            let desired = self.playback_path_for(&monitor, &logical);
+            if self.engine.playback_path(&key).as_deref() != Some(desired.as_path()) {
+                self.engine.swap_playback(&key, &desired);
+            }
+        }
+    }
+
+    pub fn proxy_state(&self, source: &Path) -> ProxyUiState {
+        if self.proxies.contains(source) {
+            return ProxyUiState::Ready;
+        }
+        if let Some((active, fraction)) = &self.proxy_active {
+            if active == source {
+                return ProxyUiState::Building(*fraction);
+            }
+        }
+        if self.proxy_queue.iter().any(|queued| queued == source) {
+            return ProxyUiState::Queued;
+        }
+        ProxyUiState::Available
+    }
+
+    pub fn proxy_busy(&self) -> bool {
+        self.proxy_active.is_some() || !self.proxy_queue.is_empty() || self.proxy_batch.is_some()
+    }
+
+    fn proxy_pending(&self, source: &Path) -> bool {
+        self.proxy_active
+            .as_ref()
+            .is_some_and(|(active, _)| active == source)
+            || self.proxy_queue.iter().any(|queued| queued == source)
+    }
+
+    fn ensure_ffmpeg(&mut self) -> bool {
+        if self.ffmpeg_path.is_some() {
+            return true;
+        }
+        self.error(self.strings.toast_proxy_ffmpeg_missing);
+        false
+    }
+
+    /// Queues one video for 1080p proxy generation.
+    pub fn start_proxy_for(&mut self, source: PathBuf) {
+        if !source.is_file() {
+            self.error(self.strings.error_file_not_found);
+            return;
+        }
+        if self.proxies.contains(&source) || self.proxy_pending(&source) {
+            return;
+        }
+        if !self.ensure_ffmpeg() {
+            return;
+        }
+        self.proxy_queue.push_back(source);
+        if let Some(batch) = &mut self.proxy_batch {
+            batch.total += 1;
+        }
+        self.pump_proxy_queue();
+    }
+
+    /// Queues every library video without a proxy. The worker probes each file
+    /// and skips those already 1920x1080 or smaller.
+    pub fn start_proxy_batch(&mut self) {
+        if self.proxy_batch.is_some() {
+            return;
+        }
+        if !self.ensure_ffmpeg() {
+            return;
+        }
+        for item in &self.items {
+            if item.kind != MediaKind::Video || !item.path.is_file() {
+                continue;
+            }
+            if self.proxies.contains(&item.path) || self.proxy_pending(&item.path) {
+                continue;
+            }
+            self.proxy_queue.push_back(item.path.clone());
+        }
+        let pending = self.proxy_queue.len() + usize::from(self.proxy_active.is_some());
+        if pending == 0 {
+            self.info(self.strings.proxy_nothing_to_do);
+            return;
+        }
+        self.proxy_batch = Some(ProxyBatch {
+            total: pending,
+            processed: 0,
+            created: 0,
+            skipped: 0,
+            failed: 0,
+        });
+        self.pump_proxy_queue();
+    }
+
+    pub fn cancel_proxies(&mut self) {
+        let had_work = self.proxy_active.is_some() || !self.proxy_queue.is_empty();
+        self.proxy_queue.clear();
+        if let Some(cancel) = &self.proxy_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        } else if had_work {
+            self.proxy_batch = None;
+            self.info(self.strings.toast_proxy_cancelled);
+        }
+    }
+
+    /// Deletes the proxy of `source` (swapping running mpv back to the source
+    /// first so Windows never sees the proxy file in use).
+    pub fn remove_proxy(&mut self, source: &Path) {
+        if let Some(proxy_path) = self.proxies.proxy_path(source) {
+            let running = self.engine.running();
+            for (key, logical, _) in running {
+                if logical == source
+                    && self.engine.playback_path(&key).as_deref() == Some(proxy_path.as_path())
+                {
+                    self.engine.swap_playback(&key, source);
+                }
+            }
+        }
+        if self.proxies.remove(source) {
+            self.info(self.strings.toast_proxy_removed);
+        }
+    }
+
+    /// Deletes every generated proxy.
+    pub fn clear_proxies(&mut self) {
+        if self.proxy_busy() {
+            return;
+        }
+        let running = self.engine.running();
+        for (key, logical, _) in running {
+            if self.engine.playback_path(&key).as_deref() != Some(logical.as_path()) {
+                self.engine.swap_playback(&key, &logical);
+            }
+        }
+        let removed = self.proxies.clear();
+        self.confirm_clear_proxies = false;
+        if removed > 0 {
+            self.info(self.strings.toast_proxies_cleared);
+        }
+    }
+
+    fn pump_proxy_queue(&mut self) {
+        if self.proxy_active.is_some() {
+            return;
+        }
+        let Some(source) = self.proxy_queue.pop_front() else {
+            return;
+        };
+        let Some(ffmpeg) = self.ffmpeg_path.clone() else {
+            self.error(self.strings.toast_proxy_ffmpeg_missing);
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.proxy_cancel = Some(cancel.clone());
+        self.proxy_active = Some((source.clone(), 0.0));
+        let job = ProxyJob {
+            source,
+            ffmpeg,
+            encoder: self.ffmpeg_encoder.clone().unwrap_or_default(),
+            cancel,
+        };
+        if self.proxy_job_tx.send(job).is_err() {
+            self.proxy_active = None;
+            self.proxy_cancel = None;
+            self.proxy_batch = None;
+            self.error(self.strings.toast_proxy_failed);
+        }
+    }
+
+    /// Records a terminal proxy event in the active batch. Returns true when
+    /// every queued job has been processed.
+    fn record_proxy_terminal(&mut self, created: bool, skipped: bool, failed: bool) -> bool {
+        let Some(batch) = &mut self.proxy_batch else {
+            return false;
+        };
+        batch.processed += 1;
+        if created {
+            batch.created += 1;
+        }
+        if skipped {
+            batch.skipped += 1;
+        }
+        if failed {
+            batch.failed += 1;
+        }
+        batch.processed >= batch.total
+    }
+
+    fn finish_proxy_batch(&mut self) {
+        let Some(batch) = self.proxy_batch.take() else {
+            return;
+        };
+        let msg = format!(
+            "{}: {} {} · {} {} · {} {}",
+            self.strings.proxy_batch_title,
+            batch.created,
+            self.strings.proxy_word_created,
+            batch.skipped,
+            self.strings.proxy_word_skipped,
+            batch.failed,
+            self.strings.proxy_word_failed
+        );
+        if batch.failed > 0 {
+            self.error(msg);
+        } else {
+            self.info(msg);
+        }
+    }
+
+    fn poll_proxies(&mut self) {
+        let mut events = Vec::new();
+        while let Ok(event) = self.proxy_ev_rx.try_recv() {
+            events.push(event);
+        }
+        for event in events {
+            match event {
+                ProxyEvent::Progress { source, fraction } => {
+                    if let Some((active, current)) = &mut self.proxy_active {
+                        if active == &source {
+                            *current = fraction;
+                        }
+                    }
+                }
+                ProxyEvent::Done { source, entry } => {
+                    log::info!("proxy ready for {}", source.display());
+                    let name = source
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if let Err(err) = self.proxies.insert(entry) {
+                        log::warn!("save proxy index: {err:#}");
+                    }
+                    self.sync_proxy_playback(Some(&source));
+                    let in_batch = self.proxy_batch.is_some();
+                    if !in_batch {
+                        self.info(format!("{} {name}", self.strings.toast_proxy_done));
+                    }
+                    let finished = self.record_proxy_terminal(true, false, false);
+                    self.proxy_active = None;
+                    self.proxy_cancel = None;
+                    self.pump_proxy_queue();
+                    if finished {
+                        self.finish_proxy_batch();
+                    }
+                }
+                ProxyEvent::Skipped { source } => {
+                    log::info!(
+                        "proxy skipped, source is already 1080p or smaller: {}",
+                        source.display()
+                    );
+                    let in_batch = self.proxy_batch.is_some();
+                    if !in_batch {
+                        self.info(self.strings.toast_proxy_skipped);
+                    }
+                    let finished = self.record_proxy_terminal(false, true, false);
+                    self.proxy_active = None;
+                    self.proxy_cancel = None;
+                    self.pump_proxy_queue();
+                    if finished {
+                        self.finish_proxy_batch();
+                    }
+                }
+                ProxyEvent::Failed { source, error } => {
+                    log::warn!("proxy failed for {}: {error}", source.display());
+                    let in_batch = self.proxy_batch.is_some();
+                    if !in_batch {
+                        let name = source
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        self.error(format!(
+                            "{}: {name} ({error})",
+                            self.strings.toast_proxy_failed
+                        ));
+                    }
+                    let finished = self.record_proxy_terminal(false, false, true);
+                    self.proxy_active = None;
+                    self.proxy_cancel = None;
+                    self.pump_proxy_queue();
+                    if finished {
+                        self.finish_proxy_batch();
+                    }
+                }
+                ProxyEvent::Cancelled { source } => {
+                    log::info!("proxy cancelled for {}", source.display());
+                    self.proxy_active = None;
+                    self.proxy_cancel = None;
+                    self.proxy_batch = None;
+                    self.proxy_queue.clear();
+                    self.info(self.strings.toast_proxy_cancelled);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Commands (IPC / tray / hotkeys)
     // -----------------------------------------------------------------------
 
@@ -1837,6 +2307,13 @@ impl AuraApp {
             return;
         }
 
+        if let Some(path) = command.strip_prefix("proxy|") {
+            if !path.is_empty() {
+                self.start_proxy_for(PathBuf::from(path));
+            }
+            return;
+        }
+
         match command {
             "next" => self.next_wallpaper(1),
             "prev" => self.next_wallpaper(-1),
@@ -1853,6 +2330,11 @@ impl AuraApp {
             "rescan" => {
                 self.rescan();
                 self.info(self.strings.scanning);
+            }
+            "proxy-all" => self.start_proxy_batch(),
+            "proxies-clear" => {
+                self.confirm_clear_proxies = false;
+                self.clear_proxies();
             }
             "switcher" => self.open_switcher(),
             "show" => self.show_window(),
@@ -2227,6 +2709,7 @@ impl eframe::App for AuraApp {
         self.poll_hotkeys();
         self.poll_thumbs(ctx);
         self.poll_install();
+        self.poll_ffmpeg();
         if let Ok(version) = self.mpv_version_rx.try_recv() {
             self.mpv_version = version;
         }
@@ -2327,6 +2810,7 @@ impl eframe::App for AuraApp {
             self.search_online(true);
         }
 
+        self.poll_proxies();
         self.tick_engine();
         self.poll_pause();
         self.sync_tray();
@@ -2413,6 +2897,8 @@ impl eframe::App for AuraApp {
             || self.installing
             || self.update_checking
             || self.update_downloading
+            || self.proxy_busy()
+            || self.ffmpeg_installing
             || !self.toasts.is_empty();
         let interval = if self.hud_open {
             if self.hud_animating || self.hud_focus_attempts > 0 {

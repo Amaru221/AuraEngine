@@ -393,10 +393,18 @@ impl AuraApp {
                 unfavorite: self.strings.unfavorite,
                 delete: self.strings.delete,
             },
+            proxy: None,
+            proxy_label: "",
+            proxy_ready_label: "",
+            proxy_queued_label: "",
+            proxy_building_label: "",
+            proxy_tooltip: "",
         };
         let result = draw_card(ui, rect, &self.thumbs, &info);
-        let action_fired =
-            result.apply_clicked || result.favorite_clicked || result.delete_clicked;
+        let action_fired = result.apply_clicked
+            || result.favorite_clicked
+            || result.delete_clicked
+            || result.proxy_clicked;
 
         if result.favorite_clicked {
             self.toggle_favorite(&local_path);
