@@ -84,13 +84,13 @@ El instalador crea el grupo **Aura Engine** en el menú Inicio (busca "Aura Engi
 Instalación silenciosa:
 
 ```powershell
-.\aura-v1.1.5-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+.\aura-v1.2.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 ### Opción B — Portable
 
 ```powershell
-cd .\dist\aura-v1.1.5-windows-x64
+cd .\dist\aura-v1.2.0-windows-x64
 .\aura.exe
 ```
 
@@ -126,7 +126,7 @@ cargo build --release
 .\scripts\build-installer.ps1 -Sign  # instalador Inno Setup
 ```
 
-Genera `dist\aura-v1.1.5-windows-x64.zip` y `dist\aura-v1.1.5-windows-x64-setup.exe`.
+Genera `dist\aura-v1.2.0-windows-x64.zip` y `dist\aura-v1.2.0-windows-x64-setup.exe`.
 El instalador necesita [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install --id JRSoftware.InnoSetup -e`).
 
@@ -211,6 +211,8 @@ Si Aura no está en ejecución, los comandos que lo necesitan arrancan una insta
 
 Los atajos globales se desactivan automaticamente mientras hay un juego o app a pantalla completa en primer plano y se reactivan al salir.
 Dentro del HUD: flechas/WASD mover, `RePág`/`AvPág` paginar, `Enter` aplicar, `Espacio` pausa, `F` favorito, `Esc` cerrar. `Ctrl+Alt+W` vuelve a abrir/cerrar el HUD.
+
+En la ventana principal: `Ctrl + 1..5` cambia de pagina (Biblioteca, Explorar, Pantallas, Ajustes, Acerca de), `Ctrl + Tab` recorre las paginas y `Ctrl + F` enfoca la busqueda de la Biblioteca. El selector rapido solo muestra los elementos que cumplen el filtro o la busqueda activa de la Biblioteca y lo indica en su cabecera. Los builds portables muestran el aviso de actualizacion con enlace a la release en lugar de auto-instalar el setup.
 
 ---
 

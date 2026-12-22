@@ -4,6 +4,8 @@ pub mod thumbs;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use walkdir::WalkDir;
@@ -55,37 +57,57 @@ impl MediaItem {
 
 #[derive(Clone, Debug)]
 pub enum ScanEvent {
-    Progress,
-    Done(Vec<MediaItem>),
-    Failed(String),
+    Progress { seq: u64 },
+    Done { seq: u64, items: Vec<MediaItem> },
+    Failed { seq: u64, error: String },
 }
 
 const MAX_ITEMS: usize = 25_000;
 const MAX_DEPTH: usize = 8;
 
-pub fn scan_async(dirs: Vec<PathBuf>, tx: Sender<ScanEvent>) {
+/// Starts a background scan. Returns a cancellation flag; setting it stops the
+/// walk early. The caller tags every event with `seq` so results from a scan
+/// superseded by a newer one are ignored instead of overwriting the library.
+pub fn scan_async(dirs: Vec<PathBuf>, tx: Sender<ScanEvent>, seq: u64) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_flag = cancel.clone();
     std::thread::Builder::new()
         .name("aura-scan".into())
         .spawn(move || {
-            let result = scan(&dirs, &tx);
+            let result = scan(&dirs, &tx, seq, &cancel_flag);
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
             match result {
                 Ok(items) => {
-                    let _ = tx.send(ScanEvent::Done(items));
+                    let _ = tx.send(ScanEvent::Done { seq, items });
                 }
                 Err(err) => {
-                    let _ = tx.send(ScanEvent::Failed(format!("{err:#}")));
+                    let _ = tx.send(ScanEvent::Failed {
+                        seq,
+                        error: format!("{err:#}"),
+                    });
                 }
             }
         })
         .ok();
+    cancel
 }
 
-fn scan(dirs: &[PathBuf], tx: &Sender<ScanEvent>) -> anyhow::Result<Vec<MediaItem>> {
+fn scan(
+    dirs: &[PathBuf],
+    tx: &Sender<ScanEvent>,
+    seq: u64,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Vec<MediaItem>> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut items: Vec<MediaItem> = Vec::new();
     let mut visited = 0usize;
 
     for dir in dirs {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(items);
+        }
         if !dir.is_dir() {
             continue;
         }
@@ -103,6 +125,9 @@ fn scan(dirs: &[PathBuf], tx: &Sender<ScanEvent>) -> anyhow::Result<Vec<MediaIte
             })
             .filter_map(|e| e.ok())
         {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(items);
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -150,7 +175,7 @@ fn scan(dirs: &[PathBuf], tx: &Sender<ScanEvent>) -> anyhow::Result<Vec<MediaIte
 
             visited += 1;
             if visited % 250 == 0 {
-                let _ = tx.send(ScanEvent::Progress);
+                let _ = tx.send(ScanEvent::Progress { seq });
             }
             if items.len() >= MAX_ITEMS {
                 break;

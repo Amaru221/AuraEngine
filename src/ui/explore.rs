@@ -1,12 +1,12 @@
 //! Online catalog page.
 
 use eframe::egui;
-use egui::{Align, Color32, Layout, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
 
-use crate::app::AuraApp;
+use crate::app::{ApplyMenuState, AuraApp, DeleteConfirmState};
 use crate::online::{MotionBgsCategory, Provider, SearchError};
 use crate::theme;
-use crate::ui::library::{cover_uv, truncate};
+use crate::ui::library::{draw_card, CardInfo, CardLabels};
 use crate::ui::page_header;
 
 const CARD_W: f32 = 236.0;
@@ -117,7 +117,7 @@ impl AuraApp {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(detail)
-                                .size(9.5)
+                                .size(11.0)
                                 .color(theme::muted()),
                         );
                     }
@@ -153,11 +153,14 @@ impl AuraApp {
 
         if self.remote_loading && self.remote.is_empty() {
             ui.vertical_centered(|ui| {
-                ui.add_space(70.0);
-                ui.spinner();
-                ui.add_space(8.0);
-                ui.label(RichText::new(self.strings.loading).color(theme::muted()));
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(self.strings.loading).color(theme::muted()));
+                });
             });
+            ui.add_space(18.0);
+            crate::ui::library::skeleton_cards(ui);
             return;
         }
 
@@ -228,7 +231,7 @@ impl AuraApp {
     }
 
     fn explore_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for provider in Provider::all() {
                 let selected = self.remote_provider == provider;
                 let label = match provider {
@@ -297,11 +300,10 @@ impl AuraApp {
                 }
             }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(self.strings.refresh).clicked() {
-                    self.refresh_online();
-                }
-            });
+            ui.add_space(4.0);
+            if ui.button(self.strings.refresh).clicked() {
+                self.refresh_online();
+            }
         });
     }
 
@@ -355,119 +357,88 @@ impl AuraApp {
 
     fn remote_card(&mut self, ui: &mut egui::Ui, item: &crate::online::RemoteItem) {
         self.request_remote_thumb(item);
-        let key = item.thumb_key();
+        let key = item.thumb_key().to_string();
         let downloading = self.downloading.contains(&item.id);
+        let progress = self.download_progress.get(&item.id).copied();
+        let local_path = crate::util::online_dir().join(item.local_filename());
+        let displays = self.applied_display_numbers(&local_path);
+        let applied = !displays.is_empty() || self.is_media_applied(&local_path);
+        let subtitle = format!("{} · {}", item.source, item.resolution);
 
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
+        let info = CardInfo {
+            name: &item.title,
+            subtitle: Some(&subtitle),
+            kind: item.kind,
+            kind_label: crate::i18n::kind_label(item.kind, self.strings),
+            thumb_key: &key,
+            thumb_failed: self.thumb_failed.contains(&key),
+            favorite: self.favorites.contains(&local_path),
+            selected: false,
+            applied,
+            applied_label: self.strings.applied_badge,
+            displays: &displays,
+            accent: self.accent,
+            deletable: local_path.is_file(),
+            downloading: if downloading {
+                Some(progress.unwrap_or((0, 0)))
+            } else {
+                None
+            },
+            downloading_label: self.strings.downloading,
+            labels: CardLabels {
+                apply: self.strings.apply,
+                favorite: self.strings.favorite,
+                unfavorite: self.strings.unfavorite,
+                delete: self.strings.delete,
+            },
+        };
+        let result = draw_card(ui, rect, &self.thumbs, &info);
+        let action_fired =
+            result.apply_clicked || result.favorite_clicked || result.delete_clicked;
 
-        // Paint the card manually so we can overlay the download state.
-        let response = ui.interact(
-            rect,
-            egui::Id::new(("aura-remote", &item.id)),
-            Sense::click(),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(rect, 12, theme::card());
-        let image_rect = egui::Rect::from_min_size(
-            rect.min + Vec2::splat(1.0),
-            Vec2::new(rect.width() - 2.0, CARD_H - 2.0),
-        );
-        if let Some(entry) = self.thumbs.get(key) {
-            let uv = cover_uv(entry.aspect, image_rect);
-            painter.image(entry.texture.id(), image_rect, uv, Color32::WHITE);
-        } else {
-            painter.rect_filled(image_rect, 12, Color32::from_rgb(27, 30, 40));
-            painter.text(
-                image_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                &item.source,
-                egui::FontId::proportional(11.0),
-                theme::muted(),
-            );
+        if result.favorite_clicked {
+            self.toggle_favorite(&local_path);
+            let toast = if self.favorites.contains(&local_path) {
+                self.strings.toast_favorite_added
+            } else {
+                self.strings.toast_favorite_removed
+            };
+            self.info(toast);
+        }
+        if result.delete_clicked {
+            self.apply_menu = None;
+            self.delete_confirm = Some(DeleteConfirmState {
+                path: local_path.clone(),
+                name: item.title.clone(),
+                anchor: result.delete_anchor,
+            });
+        }
+        if result.apply_clicked {
+            self.delete_confirm = None;
+            self.apply_menu = Some(ApplyMenuState {
+                path: local_path.clone(),
+                remote: Some(item.clone()),
+                anchor: result.apply_anchor,
+            });
         }
 
-        for step in 0..8 {
-            let t = step as f32 / 8.0;
-            let band = 34.0;
-            let y = image_rect.bottom() - band + band * t;
-            painter.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(image_rect.left(), y),
-                    egui::pos2(image_rect.right(), y + band / 8.0 + 1.0),
-                ),
-                0,
-                Color32::from_rgba_unmultiplied(5, 6, 9, (10.0 + 110.0 * t * t) as u8),
-            );
-        }
-
-        painter.text(
-            image_rect.left_top() + Vec2::new(10.0, 18.0),
-            egui::Align2::LEFT_CENTER,
-            &item.source,
-            egui::FontId::proportional(9.5),
-            Color32::from_white_alpha(220),
-        );
-
-        painter.text(
-            egui::pos2(rect.left() + 2.0, image_rect.bottom() + 8.0),
-            egui::Align2::LEFT_TOP,
-            truncate(&item.title, 28),
-            egui::FontId::proportional(12.5),
-            theme::text(),
-        );
-        painter.text(
-            egui::pos2(rect.left() + 2.0, image_rect.bottom() + 26.0),
-            egui::Align2::LEFT_TOP,
-            format!(
-                "{}  {}",
-                item.resolution,
-                crate::i18n::kind_label(item.kind, self.strings)
-            ),
-            egui::FontId::proportional(10.0),
-            theme::muted(),
-        );
-
-        if response.hovered() {
-            painter.rect_stroke(
-                rect,
-                12,
-                Stroke::new(1.0_f32, self.accent),
-                StrokeKind::Inside,
-            );
-        }
-
-        if downloading {
-            painter.rect_filled(rect, 12, Color32::from_black_alpha(150));
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                self.strings.downloading,
-                egui::FontId::proportional(12.0),
-                Color32::WHITE,
-            );
-        }
-
-        // Do not let a click that closes a context menu reach the card.
+        let response = result
+            .response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{}\n{} · {}",
+                item.title, item.source, item.resolution
+            ));
         let popup_open = ui.ctx().memory(|memory| memory.any_popup_open());
-        if response.clicked() && !downloading && !popup_open {
-            self.download_remote(item.clone(), true);
-        }
-
-        response.context_menu(|ui| {
-            // Clone only when a menu entry is used, not once per frame.
-            if ui.button(self.strings.download_apply).clicked() {
+        if !action_fired && !popup_open && super::activated(ui, &response) {
+            if downloading {
+                // Clicking an in-flight card cancels its download.
+                self.cancel_download(&item.id);
+            } else {
                 self.download_remote(item.clone(), true);
-                ui.close_menu();
             }
-            if ui.button(self.strings.download_only).clicked() {
-                self.download_remote(item.clone(), false);
-                ui.close_menu();
-            }
-            if ui.button(self.strings.reveal).clicked() {
-                crate::util::open_url(&item.page_url);
-                ui.close_menu();
-            }
-        });
+        }
     }
 }

@@ -129,9 +129,9 @@ static NAV_OPACITY: AtomicU8 = AtomicU8::new(96);
 static TITLE_OPACITY: AtomicU8 = AtomicU8::new(94);
 
 pub fn set_opacities(main: u8, nav: u8, title: u8) {
-    MAIN_OPACITY.store(main.clamp(20, 100), Ordering::Relaxed);
-    NAV_OPACITY.store(nav.clamp(20, 100), Ordering::Relaxed);
-    TITLE_OPACITY.store(title.clamp(20, 100), Ordering::Relaxed);
+    MAIN_OPACITY.store(main.clamp(40, 100), Ordering::Relaxed);
+    NAV_OPACITY.store(nav.clamp(40, 100), Ordering::Relaxed);
+    TITLE_OPACITY.store(title.clamp(40, 100), Ordering::Relaxed);
 }
 
 fn percent_alpha(percent: u8) -> u8 {
@@ -184,14 +184,21 @@ pub fn titlebar() -> Color32 {
     )
 }
 
+/// Alpha used by content surfaces so lowering the window opacity also lets the
+/// desktop show through cards, keeping the translucent window coherent. Capped
+/// at a readable minimum so text never floats over a fully transparent card.
+fn content_alpha() -> u8 {
+    percent_alpha(MAIN_OPACITY.load(Ordering::Relaxed)).max(150)
+}
+
 pub fn panel() -> Color32 {
-    palette().panel
+    with_alpha(palette().panel, content_alpha())
 }
 pub fn card() -> Color32 {
-    palette().card
+    with_alpha(palette().card, content_alpha())
 }
 pub fn card_hover() -> Color32 {
-    palette().card_hover
+    with_alpha(palette().card_hover, content_alpha())
 }
 pub fn border() -> Color32 {
     palette().border
@@ -206,10 +213,36 @@ pub fn danger() -> Color32 {
     palette().danger
 }
 
-/// Black or white, whichever is more legible on `color`.
+fn srgb_to_linear(channel: u8) -> f32 {
+    let c = channel as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(color: Color32) -> f32 {
+    let [r, g, b, _] = color.to_array();
+    0.2126 * srgb_to_linear(r)
+        + 0.7152 * srgb_to_linear(g)
+        + 0.0722 * srgb_to_linear(b)
+}
+
+/// Dark or white text, whichever gives the higher WCAG contrast ratio on
+/// `color`. Uses perceptual relative luminance instead of a rough average so
+/// mid-bright accents (coral, pastel blue, mint) get dark text instead of
+/// washed-out white.
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 pub fn contrast_on(color: Color32) -> Color32 {
-    if luminance(color) > 0.55 {
-        Color32::from_rgb(14, 16, 22)
+    const DARK: Color32 = Color32::from_rgb(14, 16, 22);
+    if contrast_ratio(color, DARK) >= contrast_ratio(color, Color32::WHITE) {
+        DARK
     } else {
         Color32::WHITE
     }
@@ -222,6 +255,8 @@ pub const ICON_PREV: &str = "\u{E892}";
 pub const ICON_SETTINGS: &str = "\u{E713}";
 pub const ICON_STAR: &str = "\u{E734}";
 pub const ICON_STAR_FILLED: &str = "\u{E735}";
+pub const ICON_HEART: &str = "\u{E00B}";
+pub const ICON_HEART_FILLED: &str = "\u{E00C}";
 pub const ICON_PICTURES: &str = "\u{E8B9}";
 pub const ICON_GLOBE: &str = "\u{E774}";
 pub const ICON_MONITOR: &str = "\u{E7F4}";
@@ -241,6 +276,8 @@ pub const ICON_CHEVRON_RIGHT: &str = "\u{E76C}";
 pub const ICON_OPEN: &str = "\u{E8A7}";
 pub const ICON_SPARKLE: &str = "\u{E945}";
 pub const ICON_UPDATE: &str = "\u{E895}";
+pub const ICON_CHECK: &str = "\u{E73E}";
+pub const ICON_CHEVRON_DOWN: &str = "\u{E70D}";
 pub const ICON_MINIMIZE: &str = "\u{E921}";
 pub const ICON_MAXIMIZE: &str = "\u{E922}";
 pub const ICON_RESTORE: &str = "\u{E923}";
@@ -251,6 +288,19 @@ pub fn icon(text: &str) -> egui::RichText {
 
 pub fn icon_large(text: &str, size: f32) -> egui::RichText {
     egui::RichText::new(text).font(FontId::new(size, FontFamily::Name("icons".into())))
+}
+
+/// Bold display font used for page and section headings.
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+/// Section/page title rich text: real bold weight, theme text color and a
+/// little extra presence over the semibold body font.
+pub fn heading(label: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(label)
+        .font(bold_font(size))
+        .color(text())
 }
 
 /// Theme used by the app palette. Pinning this (instead of following the OS)
@@ -266,34 +316,97 @@ pub fn theme_of(palette: Palette) -> egui::Theme {
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
-    for (name, path) in [
-        ("segoe", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("segoe-semibold", r"C:\Windows\Fonts\seguisb.ttf"),
-        ("segoe-bold", r"C:\Windows\Fonts\segoeuib.ttf"),
+    // Load the three Windows UI weights once at startup: regular, semibold
+    // and bold. The regular Segoe UI looked thin when rendered by egui's
+    // grayscale antialiasing, so the body now uses Semibold and headings use
+    // Bold for clear hierarchy.
+    let mut have_regular = false;
+    let mut have_semibold = false;
+    let mut have_bold = false;
+    for (key, path, flag) in [
+        ("segoe", r"C:\Windows\Fonts\segoeui.ttf", 0),
+        ("segoe-semibold", r"C:\Windows\Fonts\seguisb.ttf", 1),
+        ("segoe-bold", r"C:\Windows\Fonts\segoeuib.ttf", 2),
     ] {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                key.to_string(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            match flag {
+                0 => have_regular = true,
+                1 => have_semibold = true,
+                _ => have_bold = true,
+            }
         }
     }
 
-    if fonts.font_data.contains_key("segoe") {
+    // Capture egui's built-in fallback chain (emoji, symbols, etc.) before
+    // replacing the proportional family.
+    let fallback_family = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut proportional = Vec::new();
+    if have_semibold {
+        proportional.push("segoe-semibold".to_string());
+    }
+    if have_regular {
+        proportional.push("segoe".to_string());
+    }
+    proportional.extend(fallback_family.iter().cloned());
+    fonts
+        .families
+        .insert(FontFamily::Proportional, proportional);
+
+    let mut bold_family = Vec::new();
+    if have_bold {
+        bold_family.push("segoe-bold".to_string());
+    }
+    if have_semibold {
+        bold_family.push("segoe-semibold".to_string());
+    }
+    if have_regular {
+        bold_family.push("segoe".to_string());
+    }
+    bold_family.extend(fallback_family.iter().cloned());
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), bold_family);
+
+    // Prefer Segoe MDL2 Assets (Win10/11). Recent Windows builds also ship
+    // Segoe Fluent Icons, and Segoe UI Symbol is a last resort that still has
+    // a usable fallback family instead of rendering empty glyphs.
+    let icon_font = [
+        r"C:\Windows\Fonts\segmdl2.ttf",
+        r"C:\Windows\Fonts\SegoeIcons.ttf",
+        r"C:\Windows\Fonts\seguisym.ttf",
+    ]
+    .into_iter()
+    .find_map(|path| std::fs::read(path).ok());
+    if let Some(bytes) = icon_font {
+        fonts
+            .font_data
+            .insert("icons".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+        let mut family = vec!["icons".to_string()];
+        if have_semibold {
+            family.push("segoe-semibold".to_string());
+        } else if have_regular {
+            family.push("segoe".to_string());
+        }
         fonts
             .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "segoe".to_string());
-    }
-
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segmdl2.ttf") {
-        fonts.font_data.insert(
-            "mdl2".to_string(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
+            .insert(FontFamily::Name("icons".into()), family);
+    } else if have_semibold || have_regular {
         fonts.families.insert(
             FontFamily::Name("icons".into()),
-            vec!["mdl2".to_string()],
+            vec![if have_semibold {
+                "segoe-semibold".to_string()
+            } else {
+                "segoe".to_string()
+            }],
         );
     }
 
@@ -302,7 +415,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(26.0, FontFamily::Proportional),
+        bold_font(26.0),
     );
     style.text_styles.insert(
         TextStyle::Body,
@@ -373,7 +486,9 @@ fn build_visuals(palette: Palette, accent: Color32) -> Visuals {
     };
     visuals.faint_bg_color = palette.card;
     visuals.code_bg_color = palette.card;
-    visuals.override_text_color = Some(palette.text);
+    // Do not override every text color globally: doing so also flattened the
+    // muted/disabled widget colors and made disabled controls look active.
+    visuals.override_text_color = None;
     visuals.hyperlink_color = accent;
     visuals.warn_fg_color = Color32::from_rgb(240, 190, 90);
     visuals.error_fg_color = palette.danger;
@@ -401,10 +516,13 @@ fn build_visuals(palette: Palette, accent: Color32) -> Visuals {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.active.bg_fill = accent.gamma_multiply(0.55);
-    visuals.widgets.active.weak_bg_fill = accent.gamma_multiply(0.55);
+    visuals.widgets.active.bg_fill = palette.card_hover;
+    visuals.widgets.active.weak_bg_fill = palette.card_hover;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    // `.strong()` text in egui derives its color from the active widget text
+    // color, so keep this on the theme text color (readable on the background)
+    // instead of an accent contrast color.
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.active.corner_radius = CornerRadius::same(10);
 
     visuals.widgets.open.bg_fill = palette.card_hover;
@@ -503,6 +621,22 @@ mod tests {
         }
         let (color, _) = accent_from_dynamic(&image::DynamicImage::ImageRgb8(img));
         assert!(color.r() > color.g());
+    }
+
+    #[test]
+    fn contrast_picks_dark_text_on_bright_accents() {
+        // Mid-bright coral and pastel blue need dark text for readability.
+        assert_eq!(
+            contrast_on(Color32::from_rgb(238, 96, 100)),
+            Color32::from_rgb(14, 16, 22)
+        );
+        assert_eq!(
+            contrast_on(Color32::from_rgb(122, 162, 247)),
+            Color32::from_rgb(14, 16, 22)
+        );
+        // Deep colors keep white text.
+        assert_eq!(contrast_on(Color32::from_rgb(24, 36, 84)), Color32::WHITE);
+        assert_eq!(contrast_on(Color32::from_rgb(10, 11, 15)), Color32::WHITE);
     }
 
     #[test]

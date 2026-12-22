@@ -4,15 +4,31 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use crossbeam_channel::Sender;
 
 #[derive(Clone, Debug)]
+pub enum InstallStage {
+    Contacting,
+    Downloading(String),
+    Extracting,
+}
+
+#[derive(Clone, Debug)]
 pub enum InstallEvent {
-    Stage(String),
+    Stage(InstallStage),
     Progress { downloaded: u64, total: u64 },
     Done(PathBuf),
     Failed(String),
+}
+
+/// Plain-English label used by the CLI (the GUI localizes the same stages).
+pub fn stage_text(stage: &InstallStage) -> String {
+    match stage {
+        InstallStage::Contacting => "Contacting GitHub".to_string(),
+        InstallStage::Downloading(asset) => format!("Downloading {asset}"),
+        InstallStage::Extracting => "Extracting".to_string(),
+    }
 }
 
 pub fn install_mpv(tx: Sender<InstallEvent>) {
@@ -22,7 +38,7 @@ pub fn install_mpv(tx: Sender<InstallEvent>) {
 }
 
 fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
-    let _ = tx.send(InstallEvent::Stage("Contacting GitHub".into()));
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Contacting));
     let client = reqwest::blocking::Client::builder()
         .user_agent("AuraEngine/1.0 (Windows)")
         .timeout(Duration::from_secs(45))
@@ -64,7 +80,24 @@ fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
         .cloned()
         .context("no x86_64 mpv asset found in the latest release")?;
 
-    let _ = tx.send(InstallEvent::Stage(format!("Downloading {asset_name}")));
+    // The upstream release may publish a sibling `.sha256` checksum. When it
+    // does, verify the archive before extracting it.
+    let sha_url = release
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset.get("name").and_then(|n| n.as_str()).unwrap_or_default();
+                let url = asset
+                    .get("browser_download_url")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or_default();
+                (name == format!("{asset_name}.sha256") && !url.is_empty())
+                    .then(|| url.to_string())
+            })
+        });
+
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Downloading(asset_name)));
     let download_dir = crate::util::data_root().join("downloads");
     std::fs::create_dir_all(&download_dir).ok();
     let archive = download_dir.join("mpv.7z");
@@ -89,7 +122,36 @@ fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
     }
     drop(file);
 
-    let _ = tx.send(InstallEvent::Stage("Extracting".into()));
+    if let Some(sha_url) = sha_url {
+        let expected = client
+            .get(&sha_url)
+            .send()
+            .context("download mpv checksum")?
+            .error_for_status()
+            .context("mpv checksum request")?
+            .text()
+            .context("read mpv checksum")?
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+            let _ = std::fs::remove_file(&archive);
+            return Err(anyhow!("invalid mpv SHA-256 checksum file"));
+        }
+        let actual = sha256_file(&archive)?;
+        if actual != expected {
+            let _ = std::fs::remove_file(&archive);
+            return Err(anyhow!(
+                "mpv archive checksum mismatch (expected {expected}, got {actual})"
+            ));
+        }
+        log::info!("mpv archive checksum verified");
+    } else {
+        log::warn!("upstream release has no mpv checksum asset; skipping verification");
+    }
+
+    let _ = tx.send(InstallEvent::Stage(InstallStage::Extracting));
     let extract_dir = crate::util::data_root().join("downloads").join("mpv-extract");
     let _ = std::fs::remove_dir_all(&extract_dir);
     std::fs::create_dir_all(&extract_dir)?;
@@ -105,6 +167,25 @@ fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
 
     let _ = tx.send(InstallEvent::Done(target.clone()));
     Ok(target)
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).context("open mpv archive for checksum")?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {

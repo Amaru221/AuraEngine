@@ -26,9 +26,9 @@ fn main() {
         return;
     }
 
-    let hidden = args
-        .iter()
-        .any(|a| a == "--hidden" || a == "--autostart");
+    // `--autostart` only carries the "started by Windows logon" marker; whether
+    // the window starts hidden is decided by `cfg.start_hidden` in `app::run`.
+    let hidden = args.iter().any(|a| a == "--hidden");
     let action = cli::extract_action(&args);
 
     // A second launch forwards its command to the running instance. The

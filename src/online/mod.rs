@@ -393,7 +393,23 @@ fn pexels(query: &str, page: u32, api_key: &str) -> Result<Vec<RemoteItem>> {
 }
 
 /// Downloads a remote item into the Aura online library.
-pub fn download(item: &RemoteItem, dest_dir: &Path, progress: Option<&dyn Fn(u64, u64)>) -> Result<PathBuf> {
+pub fn download(
+    item: &RemoteItem,
+    dest_dir: &Path,
+    progress: Option<&dyn Fn(u64, u64)>,
+) -> Result<PathBuf> {
+    download_cancellable(item, dest_dir, progress, None)
+}
+
+/// Same as [`download`], with optional cancellation. On error or cancel the
+/// partial `.part` file is removed so retries start clean.
+pub fn download_cancellable(
+    item: &RemoteItem,
+    dest_dir: &Path,
+    progress: Option<&dyn Fn(u64, u64)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<PathBuf> {
+    use std::sync::atomic::Ordering;
     std::fs::create_dir_all(dest_dir).ok();
     let target = dest_dir.join(item.local_filename());
     if target.is_file() && std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false) {
@@ -407,18 +423,29 @@ pub fn download(item: &RemoteItem, dest_dir: &Path, progress: Option<&dyn Fn(u64
     let mut buffer = [0u8; 64 * 1024];
     let mut downloaded = 0u64;
     use std::io::{Read, Write};
-    loop {
-        let read = response.read(&mut buffer)?;
-        if read == 0 {
-            break;
+
+    let outcome: Result<()> = (|| {
+        loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(anyhow!("download cancelled"));
+            }
+            let read = response.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read])?;
+            downloaded += read as u64;
+            if let Some(cb) = progress {
+                cb(downloaded, total);
+            }
         }
-        file.write_all(&buffer[..read])?;
-        downloaded += read as u64;
-        if let Some(cb) = progress {
-            cb(downloaded, total);
-        }
-    }
+        Ok(())
+    })();
     drop(file);
+    if let Err(err) = outcome {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
     std::fs::rename(&temp, &target)?;
     Ok(target)
 }

@@ -4,7 +4,9 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use windows::core::PCWSTR;
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::UI::Shell::{
     DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL,
     DWPOS_FIT, DWPOS_STRETCH,
@@ -188,6 +190,44 @@ pub fn get_wallpaper_for(monitor: &MonitorInfo, index_hint: Option<usize>) -> Re
         ));
     };
     read(&dw, Some(index))
+}
+
+/// Maps a Windows desktop wallpaper position back to our scaling mode.
+fn scaling_from_position(position: DESKTOP_WALLPAPER_POSITION) -> Scaling {
+    if position == DWPOS_FIT {
+        Scaling::Fit
+    } else if position == DWPOS_STRETCH {
+        Scaling::Stretch
+    } else if position == DWPOS_CENTER {
+        Scaling::Center
+    } else {
+        Scaling::Fill
+    }
+}
+
+/// Reads the current fit/fill/stretch/center mode from Windows so restoring a
+/// captured original wallpaper keeps the user's original layout.
+pub fn get_scaling() -> Option<Scaling> {
+    let dw = desktop().ok()?;
+    let position = unsafe { dw.GetPosition() }.ok()?;
+    Some(scaling_from_position(position))
+}
+
+/// Restores captured originals from a background thread (the quit watchdog).
+/// Initializes COM because shortcut/quit threads do not run inside the UI
+/// thread's apartment.
+pub fn restore_snapshot(originals: &[(String, String, Scaling)], monitors: &[MonitorInfo]) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    for (key, path, scaling) in originals {
+        if let Some(monitor) = monitors.iter().find(|monitor| &monitor.key == key) {
+            let path = Path::new(path);
+            if path.exists() {
+                let _ = set_wallpaper_for(monitor, None, path, *scaling);
+            }
+        }
+    }
 }
 
 /// Number of monitors that Windows exposes to `IDesktopWallpaper`.

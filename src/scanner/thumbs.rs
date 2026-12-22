@@ -1,8 +1,10 @@
 //! Thumbnail generation with an mpv frame extractor and a Shell fallback.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Receiver, Sender};
+use image::ImageDecoder;
 
 use crate::config::MediaKind;
 use crate::util;
@@ -38,6 +40,39 @@ pub struct ThumbResult {
 
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 270;
+
+/// Guard rails so a corrupt/huge file cannot exhaust memory while decoding.
+const MAX_LOCAL_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 80_000_000;
+const MAX_REMOTE_THUMB_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Decodes an image with EXIF orientation applied and without trusting the
+/// header's dimensions beyond a sane pixel budget.
+fn decode_image_file(path: &Path) -> Option<image::DynamicImage> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > MAX_LOCAL_IMAGE_BYTES {
+        log::warn!("thumbnail: {} is too large ({} bytes)", path.display(), metadata.len());
+        return None;
+    }
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    if width as u64 * height as u64 > MAX_IMAGE_PIXELS {
+        log::warn!(
+            "thumbnail: {} is too large ({}x{})",
+            path.display(),
+            width,
+            height
+        );
+        return None;
+    }
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    Some(image)
+}
 
 /// Number of background decoders/downloaders. Thumbnails are generated in
 /// parallel so switching between catalogs no longer serializes behind the
@@ -102,7 +137,7 @@ fn generate_local(
     let temp_png = util::thumbs_dir().join(format!("{key}-frame.png"));
 
     let loaded = match kind {
-        MediaKind::Image => image::open(path).ok(),
+        MediaKind::Image => decode_image_file(path),
         MediaKind::Video => {
             let mut frame = None;
             if let Some(mpv) = mpv {
@@ -145,7 +180,12 @@ fn generate_remote(key: &str, url: &str) -> ThumbResult {
     }
     let _ = std::fs::create_dir_all(util::thumbs_dir());
 
-    let bytes = crate::online::http_client()
+    let failed = || ThumbResult {
+        key: key.to_string(),
+        image: None,
+        error: Some("thumbnail download failed".into()),
+    };
+    let Some(response) = crate::online::http_client()
         .ok()
         .and_then(|client| {
             client
@@ -155,15 +195,24 @@ fn generate_remote(key: &str, url: &str) -> ThumbResult {
                 .ok()
         })
         .and_then(|resp| resp.error_for_status().ok())
-        .and_then(|resp| resp.bytes().ok());
-
-    let Some(bytes) = bytes else {
-        return ThumbResult {
-            key: key.to_string(),
-            image: None,
-            error: Some("thumbnail download failed".into()),
-        };
+    else {
+        return failed();
     };
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_REMOTE_THUMB_BYTES)
+    {
+        return failed();
+    }
+    let mut bytes = Vec::new();
+    if response
+        .take(MAX_REMOTE_THUMB_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_REMOTE_THUMB_BYTES
+    {
+        return failed();
+    }
 
     match image::load_from_memory(&bytes) {
         Ok(image) => {

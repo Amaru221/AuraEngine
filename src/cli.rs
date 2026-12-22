@@ -233,7 +233,7 @@ fn install_mpv() {
     let mut last_percent = u64::MAX;
     while let Ok(event) = rx.recv() {
         match event {
-            InstallEvent::Stage(stage) => util::console_out(&stage),
+            InstallEvent::Stage(stage) => util::console_out(&installer::stage_text(&stage)),
             InstallEvent::Progress { downloaded, total } => {
                 if total > 0 {
                     let percent = downloaded * 100 / total;

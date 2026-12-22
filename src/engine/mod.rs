@@ -60,6 +60,9 @@ impl PauseEnv {
 struct PauseOverrides {
     monitors: HashSet<String>,
     battery: bool,
+    /// Per-screen battery overrides so resuming one screen on battery does
+    /// not silently resume every other screen.
+    battery_monitors: HashSet<String>,
 }
 
 impl PauseOverrides {
@@ -67,7 +70,8 @@ impl PauseOverrides {
         if paused_user {
             return true;
         }
-        let battery = env.battery && !self.battery;
+        let battery =
+            env.battery && !self.battery && !self.battery_monitors.contains(monitor);
         let per_monitor = env.per_monitor_active_for(monitor) && !self.monitors.contains(monitor);
         battery || per_monitor
     }
@@ -81,12 +85,24 @@ impl PauseOverrides {
             .cloned()
             .collect();
         self.battery = env.battery;
+        self.battery_monitors.clear();
+    }
+
+    /// Records a resume override for a single screen only.
+    fn record_monitor(&mut self, monitor: &str, env: &PauseEnv) {
+        if env.per_monitor_active_for(monitor) {
+            self.monitors.insert(monitor.to_string());
+        }
+        if env.battery {
+            self.battery_monitors.insert(monitor.to_string());
+        }
     }
 
     /// Forgets overrides whose condition is no longer active.
     fn retain_current(&mut self, env: &PauseEnv) {
         if !env.battery {
             self.battery = false;
+            self.battery_monitors.clear();
         }
         self.monitors
             .retain(|monitor| env.per_monitor_active_for(monitor));
@@ -95,6 +111,7 @@ impl PauseOverrides {
     fn clear(&mut self) {
         self.monitors.clear();
         self.battery = false;
+        self.battery_monitors.clear();
     }
 }
 
@@ -104,6 +121,8 @@ pub struct Engine {
     monitors: Vec<MonitorInfo>,
     mpv_path: Option<PathBuf>,
     paused_user: bool,
+    /// Screens paused manually from the per-screen playback controls.
+    paused_monitors: HashSet<String>,
     paused_env: PauseEnv,
     effective_pause: bool,
     overrides: PauseOverrides,
@@ -120,6 +139,7 @@ impl Engine {
             monitors: Vec::new(),
             mpv_path,
             paused_user: false,
+            paused_monitors: HashSet::new(),
             paused_env: PauseEnv::default(),
             effective_pause: false,
             overrides: PauseOverrides::default(),
@@ -261,7 +281,10 @@ impl Engine {
         self.hosts.set_visible(key, true);
 
         let mut instance = mpv::MpvInstance::spawn(&mpv, hwnd, path, key, scaling, volume, muted)?;
-        if self.overrides.paused(&self.paused_env, key, self.paused_user) {
+        if self.paused_user
+            || self.paused_monitors.contains(key)
+            || self.overrides.paused(&self.paused_env, key, false)
+        {
             instance.set_paused(true);
         }
         self.instances.insert(key.to_string(), instance);
@@ -271,6 +294,7 @@ impl Engine {
 
     pub fn stop_monitor(&mut self, key: &str) {
         log::debug!("stop_monitor {key}");
+        self.paused_monitors.remove(key);
         if let Some(mut instance) = self.instances.remove(key) {
             instance.stop();
         }
@@ -284,6 +308,7 @@ impl Engine {
         for key in keys {
             self.stop_monitor(&key);
         }
+        self.paused_monitors.clear();
         self.hosts.show_all(false);
     }
 
@@ -294,6 +319,7 @@ impl Engine {
                 instance.stop_blocking();
             }
         }
+        self.paused_monitors.clear();
         self.hosts.show_all(false);
     }
 
@@ -317,6 +343,7 @@ impl Engine {
 
     pub fn set_user_paused(&mut self, paused: bool) {
         self.paused_user = paused;
+        self.paused_monitors.clear();
         if paused {
             self.overrides.clear();
         } else {
@@ -329,6 +356,49 @@ impl Engine {
         // Force the write even when the effective state did not change: the
         // user pressed the button, so mpv must receive the command now.
         self.apply_pause(true);
+    }
+
+    /// Whether `target` (a screen key, or `None` for every screen) is paused.
+    pub fn is_paused_for(&self, target: Option<&str>) -> bool {
+        match target {
+            None => self.effective_pause,
+            Some(key) => {
+                self.paused_user
+                    || self.paused_monitors.contains(key)
+                    || self.overrides.paused(&self.paused_env, key, false)
+            }
+        }
+    }
+
+    /// Toggles pause for a single screen (or globally when `target` is `None`).
+    /// Returns the new paused state for that target.
+    pub fn toggle_pause_for(&mut self, target: Option<&str>) -> bool {
+        let Some(key) = target else {
+            return self.toggle_user_paused();
+        };
+        let key = key.to_string();
+        let paused = self.is_paused_for(Some(&key));
+        if paused {
+            // Resuming this screen: an explicit resume wins over auto-pause
+            // conditions affecting it, without unpausing other screens.
+            if self.paused_user {
+                self.paused_user = false;
+                let keys: Vec<String> = self.instances.keys().cloned().collect();
+                for other in keys {
+                    if other != key {
+                        self.paused_monitors.insert(other);
+                    }
+                }
+            }
+            self.paused_monitors.remove(&key);
+            self.overrides.record_monitor(&key, &self.paused_env);
+        } else {
+            self.paused_monitors.insert(key.clone());
+            self.overrides.monitors.remove(&key);
+            self.overrides.battery_monitors.remove(&key);
+        }
+        self.apply_pause(true);
+        !paused
     }
 
     pub fn toggle_user_paused(&mut self) -> bool {
@@ -378,10 +448,13 @@ impl Engine {
         let paused_user = self.paused_user;
         let overrides = &self.overrides;
         let env = &self.paused_env;
+        let paused_monitors = &self.paused_monitors;
         let mut running = 0usize;
         let mut all_paused = true;
         for (key, instance) in self.instances.iter_mut() {
-            let paused = overrides.paused(env, key, paused_user);
+            let paused = paused_user
+                || paused_monitors.contains(key)
+                || overrides.paused(env, key, false);
             if force {
                 instance.set_paused_force(paused);
             } else {
@@ -516,6 +589,22 @@ mod tests {
         // A later fullscreen app on that screen pauses it again.
         let later = fullscreen_on(&[r"\\.\DISPLAY2"]);
         assert!(overrides.paused(&later, r"\\.\DISPLAY2", false));
+    }
+
+    #[test]
+    fn battery_resume_override_is_per_monitor() {
+        let env = PauseEnv {
+            battery: true,
+            ..PauseEnv::default()
+        };
+        let mut overrides = PauseOverrides::default();
+        overrides.record_monitor(r"\\.\DISPLAY2", &env);
+        assert!(overrides.paused(&env, r"\\.\DISPLAY1", false));
+        assert!(!overrides.paused(&env, r"\\.\DISPLAY2", false));
+        // Battery condition disappears: the per-screen override is forgotten.
+        let none = PauseEnv::default();
+        overrides.retain_current(&none);
+        assert!(overrides.paused(&env, r"\\.\DISPLAY2", false));
     }
 
     #[test]

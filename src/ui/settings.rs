@@ -3,38 +3,116 @@
 use eframe::egui;
 use egui::{Color32, RichText, Stroke, Vec2};
 
-use crate::app::AuraApp;
+use crate::app::{AuraApp, Nav};
 use crate::config::{Config, HudStyle, Lang, ParentMode, ThemePreset};
+use crate::online::Provider;
 use crate::hotkeys;
 use crate::platform::win;
 use crate::theme;
-use crate::ui::{page_header, section_card};
+use crate::ui::section_card;
 
 impl AuraApp {
     pub fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        page_header(ui, self.strings.settings_title, "");
+        ui.horizontal(|ui| {
+            ui.label(theme::heading(self.strings.settings_title, 25.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(at) = self.last_saved_at {
+                    if at.elapsed() < std::time::Duration::from_secs(4) {
+                        ui.label(
+                            RichText::new(self.strings.saved)
+                                .size(11.0)
+                                .color(Color32::from_rgb(96, 210, 150)),
+                        );
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        egui::Frame::NONE
+            .fill(theme::card())
+            .stroke(Stroke::new(1.0_f32, theme::border()))
+            .corner_radius(9)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::icon(theme::ICON_SEARCH).color(theme::muted()));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_query)
+                            .hint_text(self.strings.settings_search)
+                            .desired_width(300.0)
+                            .frame(false),
+                    );
+                    if !self.settings_query.is_empty()
+                        && ui
+                            .add(egui::Button::new(theme::icon(theme::ICON_CLOSE)).frame(false))
+                            .on_hover_text(self.strings.close)
+                            .clicked()
+                    {
+                        self.settings_query.clear();
+                    }
+                });
+            });
+        ui.add_space(10.0);
+
+        let query = self.settings_query.trim().to_lowercase();
+        let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().min(880.0));
+                let mut any = false;
 
-                self.settings_general(ui);
-                ui.add_space(12.0);
-                self.settings_appearance(ui);
-                ui.add_space(12.0);
-                self.settings_performance(ui);
-                ui.add_space(12.0);
-                self.settings_audio(ui);
-                ui.add_space(12.0);
-                self.settings_library(ui);
-                ui.add_space(12.0);
-                self.settings_engine(ui);
-                ui.add_space(12.0);
-                self.settings_shortcuts(ui);
-                ui.add_space(12.0);
-                self.settings_advanced(ui);
-                ui.add_space(30.0);
+                if matches(self.strings.settings_general) {
+                    any = true;
+                    self.settings_general(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_appearance) {
+                    any = true;
+                    self.settings_appearance(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_performance) {
+                    any = true;
+                    self.settings_performance(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_audio) {
+                    any = true;
+                    self.settings_audio(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_library) {
+                    any = true;
+                    self.settings_library(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_engine) {
+                    any = true;
+                    self.settings_engine(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_hotkeys) {
+                    any = true;
+                    self.settings_shortcuts(ui);
+                    ui.add_space(12.0);
+                }
+                if matches(self.strings.settings_advanced) {
+                    any = true;
+                    self.settings_advanced(ui);
+                    ui.add_space(12.0);
+                }
+                if !any {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(self.strings.no_matching_sections)
+                                .color(theme::muted()),
+                        );
+                    });
+                }
+                ui.add_space(18.0);
             });
     }
 
@@ -150,7 +228,7 @@ impl AuraApp {
                     }
                     ui.label(
                         RichText::new(format!("#{:02X}{:02X}{:02X}", bg[0], bg[1], bg[2]))
-                            .size(10.5)
+                            .size(11.0)
                             .color(theme::muted()),
                     );
                 });
@@ -286,6 +364,74 @@ impl AuraApp {
                 self.mark_dirty();
             }
 
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(theme::heading(self.strings.playback_bar_section, 13.5));
+            ui.add_space(2.0);
+
+            let mut custom = self.cfg.playback_custom;
+            if row_checkbox(
+                ui,
+                self.strings.playback_custom,
+                self.strings.playback_custom_hint,
+                &mut custom,
+            ) {
+                self.cfg.playback_custom = custom;
+                if custom {
+                    if self.cfg.playback_bg.is_none() {
+                        let [r, g, b, _] = self.accent.to_array();
+                        self.cfg.playback_bg = Some([r, g, b]);
+                    }
+                    if self.cfg.playback_button.is_none() {
+                        let [r, g, b, _] = theme::palette().bg.to_array();
+                        self.cfg.playback_button = Some([r, g, b]);
+                    }
+                }
+                self.mark_dirty();
+            }
+            if self.cfg.playback_custom {
+                let accent_rgb = {
+                    let [r, g, b, _] = self.accent.to_array();
+                    [r, g, b]
+                };
+                row(ui, self.strings.playback_bg_color, "", |ui| {
+                    let mut rgb = self.cfg.playback_bg.unwrap_or(accent_rgb);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        self.cfg.playback_bg = Some(rgb);
+                        self.mark_dirty();
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "#{:02X}{:02X}{:02X}",
+                            rgb[0], rgb[1], rgb[2]
+                        ))
+                        .size(11.0)
+                        .color(theme::muted()),
+                    );
+                });
+                let button_rgb = {
+                    let [r, g, b, _] = theme::palette().bg.to_array();
+                    [r, g, b]
+                };
+                row(ui, self.strings.playback_button_color, "", |ui| {
+                    let mut rgb = self.cfg.playback_button.unwrap_or(button_rgb);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        self.cfg.playback_button = Some(rgb);
+                        self.mark_dirty();
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "#{:02X}{:02X}{:02X}",
+                            rgb[0], rgb[1], rgb[2]
+                        ))
+                        .size(11.0)
+                        .color(theme::muted()),
+                    );
+                });
+            }
+            ui.add_space(4.0);
+
             row(ui, self.strings.hud_style, "", |ui| {
                 let mut style = self.cfg.hud_style;
                 egui::ComboBox::from_id_salt("hud_style")
@@ -392,6 +538,11 @@ impl AuraApp {
                     self.mark_dirty();
                 }
             });
+            ui.label(
+                RichText::new(self.strings.parent_explain)
+                    .size(11.0)
+                    .color(theme::muted()),
+            );
         });
     }
 
@@ -556,7 +707,7 @@ impl AuraApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(version)
-                        .size(10.0)
+                        .size(11.0)
                         .color(theme::muted()),
                 );
             }
@@ -584,7 +735,7 @@ impl AuraApp {
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(keys)
-                                        .size(10.5)
+                                        .size(11.0)
                                         .color(theme::muted())
                                         .monospace(),
                                 );
@@ -604,20 +755,39 @@ impl AuraApp {
                     .size(11.0)
                     .color(theme::muted()),
             );
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.cfg.pexels_api_key)
-                        .password(true)
-                        .hint_text("Pexels API key")
-                        .desired_width(f32::INFINITY),
-                )
-                .changed()
-            {
-                self.mark_dirty();
-            }
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 150.0).max(140.0);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cfg.pexels_api_key)
+                            .password(!self.settings_show_keys)
+                            .hint_text("Pexels API key")
+                            .desired_width(width),
+                    )
+                    .changed()
+                {
+                    self.mark_dirty();
+                }
+                if ui
+                    .button(if self.settings_show_keys {
+                        strings.hide_key
+                    } else {
+                        strings.show_key
+                    })
+                    .clicked()
+                {
+                    self.settings_show_keys = !self.settings_show_keys;
+                }
+                if ui.button(strings.test_key).clicked() {
+                    self.remote_provider = Provider::Pexels;
+                    self.nav = Nav::Explore;
+                    self.remote_query.clear();
+                    self.search_online(true);
+                }
+            });
             ui.label(
                 RichText::new(strings.pexels_key_hint)
-                    .size(10.0)
+                    .size(11.0)
                     .color(theme::muted()),
             );
 
@@ -627,17 +797,36 @@ impl AuraApp {
                     .size(11.0)
                     .color(theme::muted()),
             );
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.cfg.wallhaven_api_key)
-                        .password(true)
-                        .hint_text("Wallhaven API key")
-                        .desired_width(f32::INFINITY),
-                )
-                .changed()
-            {
-                self.mark_dirty();
-            }
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 150.0).max(140.0);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cfg.wallhaven_api_key)
+                            .password(!self.settings_show_keys)
+                            .hint_text("Wallhaven API key")
+                            .desired_width(width),
+                    )
+                    .changed()
+                {
+                    self.mark_dirty();
+                }
+                if ui
+                    .button(if self.settings_show_keys {
+                        strings.hide_key
+                    } else {
+                        strings.show_key
+                    })
+                    .clicked()
+                {
+                    self.settings_show_keys = !self.settings_show_keys;
+                }
+                if ui.button(strings.test_key).clicked() {
+                    self.remote_provider = Provider::Wallhaven;
+                    self.nav = Nav::Explore;
+                    self.remote_query.clear();
+                    self.search_online(true);
+                }
+            });
 
             ui.add_space(12.0);
             ui.separator();
@@ -704,9 +893,15 @@ impl AuraApp {
     }
 
     fn reset_configuration(&mut self, ctx: &egui::Context) {
-        self.cfg = Config::default();
         let language = self.cfg.language;
+        // Stop the running wallpapers and put the user's own static wallpapers
+        // back before dropping every assignment/original from the config.
+        self.engine.stop_all();
+        self.restore_originals();
+        self.cfg = Config::default();
         self.set_language(language);
+        self.monitor_scaling.clear();
+        self.retry_counts.clear();
         self.favorites = self.cfg.favorites.iter().cloned().collect();
         self.invalidate_filter();
         self.engine.refresh_mpv(self.cfg.mpv_path.clone());
@@ -740,7 +935,7 @@ fn row(
         ui.vertical(|ui| {
             ui.label(RichText::new(title).size(12.5).color(theme::text()));
             if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(10.0).color(theme::muted()));
+                ui.label(RichText::new(subtitle).size(11.0).color(theme::muted()));
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -750,26 +945,98 @@ fn row(
     ui.add_space(2.0);
 }
 
+/// Checkbox row whose whole width is clickable and exposed to accessibility.
 fn row_checkbox(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: &str,
     value: &mut bool,
 ) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(12.5).color(theme::text()));
-            if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(10.0).color(theme::muted()));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            changed = ui.checkbox(value, "").changed();
-        });
+    let height = if subtitle.is_empty() { 30.0 } else { 44.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *value, title)
     });
-    ui.add_space(2.0);
-    changed
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(
+            rect.expand2(Vec2::new(6.0, 2.0)),
+            6,
+            theme::palette().card_hover,
+        );
+    }
+    let left = rect.left() + 2.0;
+    if subtitle.is_empty() {
+        painter.text(
+            egui::pos2(left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(12.5),
+            theme::text(),
+        );
+    } else {
+        painter.text(
+            egui::pos2(left, rect.center().y - 8.0),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(12.5),
+            theme::text(),
+        );
+        painter.text(
+            egui::pos2(left, rect.center().y + 9.0),
+            egui::Align2::LEFT_CENTER,
+            subtitle,
+            egui::FontId::proportional(11.0),
+            theme::muted(),
+        );
+    }
+    let accent = ui.visuals().hyperlink_color;
+    let box_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 13.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    if *value {
+        painter.rect_filled(box_rect, 5, accent);
+        painter.text(
+            box_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            theme::ICON_CHECK,
+            egui::FontId::new(11.0, egui::FontFamily::Name("icons".into())),
+            theme::contrast_on(accent),
+        );
+    } else {
+        painter.rect_filled(box_rect, 5, theme::card());
+        painter.rect_stroke(
+            box_rect,
+            5,
+            Stroke::new(1.0_f32, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            6,
+            Stroke::new(1.5_f32, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let activated = response.clicked()
+        || (response.has_focus()
+            && ui.input(|i| {
+                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+            }));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.add_space(4.0);
+    if activated {
+        *value = !*value;
+        true
+    } else {
+        false
+    }
 }
 
 const ACCENT_PRESETS: [Color32; 8] = [

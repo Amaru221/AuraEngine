@@ -27,32 +27,47 @@ impl AuraApp {
                     );
 
                     ui.add_space(14.0);
-                    ui.label(
-                        RichText::new(self.strings.app_name)
-                            .size(30.0)
-                            .strong()
-                            .color(theme::text()),
-                    );
+                    ui.label(theme::heading(self.strings.app_name, 30.0));
                     ui.label(
                         RichText::new(self.strings.tagline)
                             .size(12.5)
                             .color(theme::muted()),
                     );
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        super::pill(
-                            ui,
-                            &format!("v{}", env!("CARGO_PKG_VERSION")),
-                            self.accent,
-                        );
-                        if self.update_available.is_some() {
-                            ui.label(
-                                theme::icon(theme::ICON_UPDATE)
-                                    .size(16.0)
-                                    .color(self.accent),
-                            );
-                        }
+                    // `horizontal_centered` inside `vertical_centered` claims
+                    // the whole remaining height, pushing the rest of the page
+                    // down. Allocate only the exact inline row size instead.
+                    let version_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let text_width = ui.fonts(|fonts| {
+                        fonts
+                            .layout_no_wrap(
+                                version_text,
+                                egui::FontId::proportional(11.0),
+                                theme::text(),
+                            )
+                            .size()
+                            .x
                     });
+                    let has_update = self.update_available.is_some();
+                    let row_width = text_width + 20.0 + if has_update { 26.0 } else { 0.0 };
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(row_width, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            super::pill(
+                                ui,
+                                &format!("v{}", env!("CARGO_PKG_VERSION")),
+                                self.accent,
+                            );
+                            if has_update {
+                                ui.label(
+                                    theme::icon(theme::ICON_UPDATE)
+                                        .size(16.0)
+                                        .color(self.accent),
+                                );
+                            }
+                        },
+                    );
 
                     ui.add_space(22.0);
                     ui.allocate_ui_with_layout(
@@ -69,6 +84,7 @@ impl AuraApp {
 
                     ui.add_space(24.0);
 
+                    let installed_layout = crate::update::is_installed_layout();
                     if let Some(update) = self.update_available.clone() {
                         egui::Frame::NONE
                             .fill(theme::card())
@@ -97,7 +113,7 @@ impl AuraApp {
                                     ui.add_space(6.0);
                                     ui.label(
                                         RichText::new(self.strings.update_notes)
-                                            .size(10.0)
+                                            .size(11.0)
                                             .color(theme::muted()),
                                     );
                                     let notes = update
@@ -108,7 +124,7 @@ impl AuraApp {
                                         .join("\n");
                                     ui.label(
                                         RichText::new(notes)
-                                            .size(10.5)
+                                            .size(11.0)
                                             .color(theme::muted()),
                                     );
                                 }
@@ -140,7 +156,7 @@ impl AuraApp {
                                         {
                                             self.install_update();
                                         }
-                                    } else if update.setup_url.is_some() {
+                                    } else if update.setup_url.is_some() && installed_layout {
                                         if super::primary_button(
                                             ui,
                                             self.strings.update_download,
@@ -154,6 +170,14 @@ impl AuraApp {
                                         crate::util::open_url(&update.page_url);
                                     }
                                 });
+                                if !installed_layout && update.setup_url.is_some() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(self.strings.update_portable_hint)
+                                            .size(11.0)
+                                            .color(theme::muted()),
+                                    );
+                                }
                             });
                     } else {
                         ui.add_space(4.0);
@@ -180,9 +204,7 @@ impl AuraApp {
                         });
                     }
 
-ui.add_space(16.0);
-
-
+                    ui.add_space(18.0);
                     egui::Frame::NONE
                         .fill(theme::card())
                         .stroke(Stroke::new(1.0_f32, theme::border()))
@@ -210,8 +232,6 @@ ui.add_space(16.0);
                             );
                             info_row(ui, self.strings.license, "GPL-3.0-or-later");
                         });
-
-                    ui.add_space(16.0);
 
                     ui.add_space(18.0);
                     ui.label(

@@ -1,11 +1,15 @@
-//! Local library page.
+//! Local library page and shared media card renderer.
 
 use std::path::Path;
 
 use eframe::egui;
-use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+};
 
-use crate::app::{AuraApp, Filter};
+use crate::app::{
+    ApplyMenuState, AuraApp, DeleteConfirmState, Filter, SortOrder,
+};
 use crate::config::MediaKind;
 use crate::scanner::MediaItem;
 use crate::theme;
@@ -15,6 +19,8 @@ const CARD_W: f32 = 236.0;
 const CARD_H: f32 = 150.0;
 const CARD_TEXT_H: f32 = 46.0;
 const GAP: f32 = 14.0;
+const CARD_RADIUS: f32 = 12.0;
+const IMAGE_RADIUS: f32 = 11.0;
 
 impl AuraApp {
     pub fn library_ui(&mut self, ui: &mut egui::Ui) {
@@ -28,11 +34,14 @@ impl AuraApp {
 
         if self.scanning && count == 0 {
             ui.vertical_centered(|ui| {
-                ui.add_space(80.0);
-                ui.spinner();
-                ui.add_space(8.0);
-                ui.label(RichText::new(self.strings.scanning).color(theme::muted()));
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(self.strings.scanning).color(theme::muted()));
+                });
             });
+            ui.add_space(18.0);
+            skeleton_cards(ui);
             return;
         }
 
@@ -87,7 +96,9 @@ impl AuraApp {
     }
 
     fn library_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // Two responsive rows: the wrapped search + filters never collide with
+        // the sort/folder controls at the minimum window width.
+        ui.horizontal_wrapped(|ui| {
             egui::Frame::NONE
                 .fill(theme::card())
                 .stroke(Stroke::new(1.0_f32, theme::border()))
@@ -96,18 +107,24 @@ impl AuraApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(theme::icon(theme::ICON_SEARCH).color(theme::muted()));
+                        let focus = std::mem::take(&mut self.focus_search);
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
+                                .id_salt("library-search")
                                 .hint_text(self.strings.search)
-                                .desired_width(220.0)
+                                .desired_width(200.0)
                                 .frame(false),
                         );
+                        if focus {
+                            response.request_focus();
+                        }
                         if response.changed() {
                             self.invalidate_filter();
                         }
                         if !self.query.is_empty()
                             && ui
                                 .add(egui::Button::new(theme::icon(theme::ICON_CLOSE)).frame(false))
+                                .on_hover_text(self.strings.close)
                                 .clicked()
                         {
                             self.query.clear();
@@ -121,6 +138,81 @@ impl AuraApp {
             filter_chip(ui, self, Filter::Live, self.strings.filter_live);
             filter_chip(ui, self, Filter::Images, self.strings.filter_images);
             filter_chip(ui, self, Filter::Favorites, self.strings.filter_favorites);
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(self.strings.sort_by)
+                    .size(11.0)
+                    .color(theme::muted()),
+            );
+            let previous_sort = self.sort;
+            egui::ComboBox::from_id_salt("library-sort")
+                .selected_text(match self.sort {
+                    SortOrder::Recent => self.strings.sort_recent,
+                    SortOrder::Name => self.strings.sort_name,
+                    SortOrder::Size => self.strings.sort_size,
+                })
+                .width(104.0)
+                .show_ui(ui, |ui| {
+                    for option in SortOrder::all() {
+                        let label = match option {
+                            SortOrder::Recent => self.strings.sort_recent,
+                            SortOrder::Name => self.strings.sort_name,
+                            SortOrder::Size => self.strings.sort_size,
+                        };
+                        ui.selectable_value(&mut self.sort, option, label);
+                    }
+                });
+            if self.sort != previous_sort {
+                self.invalidate_filter();
+            }
+
+            let mut folders: Vec<String> = self
+                .items
+                .iter()
+                .map(|item| item.folder.clone())
+                .filter(|folder| !folder.is_empty())
+                .collect();
+            folders.sort_by_key(|folder| folder.to_lowercase());
+            folders.dedup();
+            if self
+                .folder_filter
+                .as_ref()
+                .is_some_and(|selected| !folders.contains(selected))
+            {
+                self.folder_filter = None;
+                self.invalidate_filter();
+            }
+            if !folders.is_empty() {
+                ui.add_space(6.0);
+                let previous = self.folder_filter.clone();
+                egui::ComboBox::from_id_salt("library-folder")
+                    .selected_text(
+                        self.folder_filter
+                            .as_deref()
+                            .unwrap_or(self.strings.all_folders),
+                    )
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.folder_filter,
+                            None,
+                            self.strings.all_folders,
+                        );
+                        for folder in &folders {
+                            ui.selectable_value(
+                                &mut self.folder_filter,
+                                Some(folder.clone()),
+                                folder,
+                            );
+                        }
+                    });
+                if self.folder_filter != previous {
+                    self.invalidate_filter();
+                }
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(self.strings.rescan).clicked() {
@@ -136,6 +228,37 @@ impl AuraApp {
                 }
             });
         });
+
+        if !self.selection.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}",
+                        self.selection.len(),
+                        self.strings.selected_label
+                    ))
+                    .size(11.5)
+                    .color(self.accent),
+                );
+                if ui.button(self.strings.favorite).clicked() {
+                    let paths: Vec<_> = self.selection.iter().cloned().collect();
+                    let mut changed = false;
+                    for path in paths {
+                        if !self.favorites.contains(&path) {
+                            self.toggle_favorite(&path);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.info(self.strings.toast_favorite_added);
+                    }
+                }
+                if ui.button(self.strings.clear_selection).clicked() {
+                    self.selection.clear();
+                }
+            });
+        }
     }
 
     fn library_empty(&mut self, ui: &mut egui::Ui) {
@@ -183,23 +306,36 @@ impl AuraApp {
         // two displays are both marked correctly.
         let displays = self.applied_display_numbers(&item.path);
         let applied = !displays.is_empty() || self.is_media_applied(&item.path);
+        let subtitle = if item.folder.is_empty() {
+            None
+        } else {
+            Some(item.folder.as_str())
+        };
 
         let (rect, _) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
+        let selected = self.selection.contains(&item.path);
         let info = CardInfo {
             name: &item.name,
-            folder: if item.folder.is_empty() {
-                None
-            } else {
-                Some(item.folder.as_str())
-            },
+            subtitle,
             kind: item.kind,
             kind_label: crate::i18n::kind_label(item.kind, self.strings),
             thumb_key: &thumb_key,
+            thumb_failed: self.thumb_failed.contains(&thumb_key),
             favorite: self.favorites.contains(&item.path),
+            selected,
             applied,
             applied_label: self.strings.applied_badge,
             displays: &displays,
             accent: self.accent,
+            deletable: item.path.is_file(),
+            downloading: None,
+            downloading_label: self.strings.downloading,
+            labels: CardLabels {
+                apply: self.strings.apply,
+                favorite: self.strings.favorite,
+                unfavorite: self.strings.unfavorite,
+                delete: self.strings.delete,
+            },
         };
         let mut tooltip = format!("{}\n{}", item.name, crate::util::human_size(item.size));
         if !displays.is_empty() {
@@ -211,209 +347,599 @@ impl AuraApp {
             tooltip.push('\n');
             tooltip.push_str(&labels);
         }
-        let response = draw_card(ui, rect, &self.thumbs, &info).on_hover_text(tooltip);
 
+        let result = draw_card(ui, rect, &self.thumbs, &info);
+        let action_fired =
+            result.apply_clicked || result.favorite_clicked || result.delete_clicked;
+
+        if result.favorite_clicked {
+            self.toggle_favorite(&item.path);
+            let toast = if self.favorites.contains(&item.path) {
+                self.strings.toast_favorite_added
+            } else {
+                self.strings.toast_favorite_removed
+            };
+            self.info(toast);
+        }
+        if result.delete_clicked {
+            self.apply_menu = None;
+            self.delete_confirm = Some(DeleteConfirmState {
+                path: item.path.clone(),
+                name: item.name.clone(),
+                anchor: result.delete_anchor,
+            });
+        }
+        if result.apply_clicked {
+            self.delete_confirm = None;
+            self.apply_menu = Some(ApplyMenuState {
+                path: item.path.clone(),
+                remote: None,
+                anchor: result.apply_anchor,
+            });
+        }
+
+        let response = result
+            .response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip);
         // A click that closes a context menu (or any popup) must not fall
         // through to the card underneath.
         let popup_open = ui.ctx().memory(|memory| memory.any_popup_open());
-        if response.clicked() && !popup_open {
-            self.apply_media(&item.path, None);
-        }
-        if response.double_clicked() && !popup_open {
+        let activated = super::activated(ui, &response);
+        let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        if !action_fired && !popup_open && response.double_clicked() {
             reveal_path(&item.path);
-        }
-
-        response.context_menu(|ui| {
-            // Cloned when the menu is actually open, not on every frame.
-            let path = item.path.clone();
-            if ui.button(self.strings.apply).clicked() {
-                self.apply_media(&path, None);
-                ui.close_menu();
-            }
-            let favorite = self.favorites.contains(&path);
-            let label = if favorite {
-                self.strings.unfavorite
-            } else {
-                self.strings.favorite
-            };
-            if ui.button(label).clicked() {
-                self.toggle_favorite(&path);
-                let toast = if favorite {
-                    self.strings.toast_favorite_removed
-                } else {
-                    self.strings.toast_favorite_added
-                };
-                self.info(toast);
-                ui.close_menu();
-            }
-            if ui.button(self.strings.reveal).clicked() {
-                reveal_path(&path);
-                ui.close_menu();
-            }
-            ui.separator();
-            ui.menu_button(self.strings.all_monitors, |ui| {
-                let monitors = self.monitors.clone();
-                for monitor in &monitors {
-                    let label = self.monitor_menu_label(monitor);
-                    if ui.button(label).clicked() {
-                        self.apply_to_monitor(&path, monitor.key.clone());
-                        ui.close_menu();
-                    }
+        } else if !action_fired && !popup_open && activated {
+            if ctrl {
+                if !self.selection.insert(item.path.clone()) {
+                    self.selection.remove(&item.path);
                 }
-            });
-        });
+            } else {
+                // Both clicks of a double click report `clicked()`; debounce
+                // the same card so the wallpaper is only restarted once.
+                let now = std::time::Instant::now();
+                let duplicate = self
+                    .last_apply_click
+                    .as_ref()
+                    .is_some_and(|(path, at)| {
+                        path == &item.path
+                            && now.duration_since(*at)
+                                < std::time::Duration::from_millis(450)
+                    });
+                if !duplicate {
+                    self.last_apply_click = Some((item.path.clone(), now));
+                    self.apply_media(&item.path, None);
+                }
+            }
+        }
     }
+}
+
+pub struct CardLabels<'a> {
+    pub apply: &'a str,
+    pub favorite: &'a str,
+    pub unfavorite: &'a str,
+    pub delete: &'a str,
 }
 
 pub struct CardInfo<'a> {
     pub name: &'a str,
-    pub folder: Option<&'a str>,
+    pub subtitle: Option<&'a str>,
     pub kind: MediaKind,
     pub kind_label: &'a str,
     pub thumb_key: &'a str,
+    pub thumb_failed: bool,
     pub favorite: bool,
+    pub selected: bool,
     pub applied: bool,
     pub applied_label: &'a str,
     /// Windows display numbers where this media is applied, ascending.
     pub displays: &'a [u32],
     pub accent: Color32,
+    pub deletable: bool,
+    /// `Some((downloaded, total))` while a remote item is being downloaded.
+    pub downloading: Option<(u64, u64)>,
+    pub downloading_label: &'a str,
+    pub labels: CardLabels<'a>,
 }
 
-/// Shared card renderer used by the library and the online catalog.
+/// Result of clicking inside a card. `response` is the main card click area;
+/// the boolean flags belong to the dedicated action buttons.
+pub struct CardResult {
+    pub response: egui::Response,
+    pub apply_clicked: bool,
+    pub favorite_clicked: bool,
+    pub delete_clicked: bool,
+    pub apply_anchor: Rect,
+    pub delete_anchor: Rect,
+}
+
+/// Paints a texture clipped to a rounded rectangle using a triangle fan mesh,
+/// so loaded thumbnails share the exact rounded frame of placeholders.
+pub fn paint_rounded_image(
+    painter: &egui::Painter,
+    texture: egui::TextureId,
+    rect: Rect,
+    uv: Rect,
+    color: Color32,
+    rounding: f32,
+) {
+    use egui::epaint::{Mesh, Vertex};
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let uv_of = |point: Pos2| {
+        egui::pos2(
+            uv.min.x + (point.x - rect.left()) / rect.width() * uv.width(),
+            uv.min.y + (point.y - rect.top()) / rect.height() * uv.height(),
+        )
+    };
+    let radius = rounding
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0)
+        .max(0.0);
+
+    let mut mesh = Mesh::with_texture(texture);
+    let center = rect.center();
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: uv_of(center),
+        color,
+    });
+
+    let mut perimeter: Vec<Pos2> = Vec::new();
+    let pi = std::f32::consts::PI;
+    let corners = [
+        (rect.left() + radius, rect.top() + radius, pi, 1.5 * pi),
+        (rect.right() - radius, rect.top() + radius, 1.5 * pi, 2.0 * pi),
+        (rect.right() - radius, rect.bottom() - radius, 0.0, 0.5 * pi),
+        (rect.left() + radius, rect.bottom() - radius, 0.5 * pi, pi),
+    ];
+    const STEPS: usize = 6;
+    for (cx, cy, start, end) in corners {
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            let angle = start + (end - start) * t;
+            perimeter.push(egui::pos2(
+                cx + radius * angle.cos(),
+                cy + radius * angle.sin(),
+            ));
+        }
+    }
+    for point in &perimeter {
+        mesh.vertices.push(Vertex {
+            pos: *point,
+            uv: uv_of(*point),
+            color,
+        });
+    }
+    let n = perimeter.len() as u32;
+    for index in 0..n {
+        let a = 1 + index;
+        let b = 1 + (index + 1) % n;
+        mesh.indices.extend_from_slice(&[0, a, b]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Shared rounded media card used by the Library and Explore pages: thumbnail
+/// or placeholder, kind badge, favorite heart, apply (dropdown) and delete
+/// buttons, applied display badges, selection ring and download progress.
 pub fn draw_card(
     ui: &mut egui::Ui,
     rect: Rect,
     thumbs: &std::collections::HashMap<String, crate::app::ThumbEntry>,
     info: &CardInfo<'_>,
-) -> egui::Response {
-    let response = ui.interact(
+) -> CardResult {
+    let card_response = ui.interact(
         rect,
         egui::Id::new(("aura-card", info.thumb_key)),
         Sense::click(),
     );
-
-    let painter = ui.painter();
-    let radius = 12;
-    painter.rect_filled(rect, radius, theme::card());
+    card_response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            true,
+            info.applied || info.selected,
+            info.name,
+        )
+    });
 
     let image_rect = Rect::from_min_size(
         rect.min + Vec2::splat(1.0),
         Vec2::new(rect.width() - 2.0, CARD_H - 2.0),
     );
+    let actions_enabled = info.downloading.is_none();
+    let heart_rect = Rect::from_center_size(
+        egui::pos2(image_rect.right() - 22.0, image_rect.top() + 22.0),
+        Vec2::splat(30.0),
+    );
+    let apply_font = FontId::proportional(11.0);
+    let apply_text_w = ui
+        .painter()
+        .layout_no_wrap(
+            info.labels.apply.to_string(),
+            apply_font.clone(),
+            Color32::WHITE,
+        )
+        .size()
+        .x;
+    let apply_width = (14.0 + 11.0 + 5.0 + apply_text_w + 14.0).max(72.0);
+    let apply_rect = Rect::from_min_size(
+        egui::pos2(image_rect.left() + 8.0, image_rect.bottom() - 36.0),
+        Vec2::new(apply_width, 28.0),
+    );
+    let delete_rect = Rect::from_min_size(
+        egui::pos2(apply_rect.right() + 6.0, apply_rect.top()),
+        Vec2::splat(28.0),
+    );
+
+    let heart_resp = actions_enabled.then(|| {
+        let response = ui.interact(
+            heart_rect,
+            egui::Id::new(("aura-card-fav", info.thumb_key)),
+            Sense::click(),
+        );
+        let label = if info.favorite {
+            info.labels.unfavorite
+        } else {
+            info.labels.favorite
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(label)
+    });
+    let apply_resp = actions_enabled.then(|| {
+        let response = ui.interact(
+            apply_rect,
+            egui::Id::new(("aura-card-apply", info.thumb_key)),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                info.labels.apply,
+            )
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(info.labels.apply)
+    });
+    let delete_resp = (actions_enabled && info.deletable).then(|| {
+        let response = ui.interact(
+            delete_rect,
+            egui::Id::new(("aura-card-delete", info.thumb_key)),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                info.labels.delete,
+            )
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(info.labels.delete)
+    });
+
+    let favorite_clicked = heart_resp
+        .as_ref()
+        .is_some_and(|response| super::activated(ui, response));
+    let apply_clicked = apply_resp
+        .as_ref()
+        .is_some_and(|response| super::activated(ui, response));
+    let delete_clicked = delete_resp
+        .as_ref()
+        .is_some_and(|response| super::activated(ui, response));
+
+    let painter = ui.painter();
+    let radius = CARD_RADIUS as u8;
+    painter.rect_filled(rect, radius, theme::card());
 
     match thumbs.get(info.thumb_key) {
         Some(entry) => {
             let uv = cover_uv(entry.aspect, image_rect);
-            painter.image(entry.texture.id(), image_rect, uv, Color32::WHITE);
+            paint_rounded_image(
+                painter,
+                entry.texture.id(),
+                image_rect,
+                uv,
+                Color32::WHITE,
+                IMAGE_RADIUS,
+            );
         }
         None => {
-            painter.rect_filled(image_rect, radius, Color32::from_rgb(27, 30, 40));
+            painter.rect_filled(image_rect, IMAGE_RADIUS as u8, theme::card_hover());
             painter.text(
                 image_rect.center(),
                 Align2::CENTER_CENTER,
-                info.kind_label,
+                if info.thumb_failed {
+                    "!"
+                } else {
+                    info.kind_label
+                },
                 FontId::proportional(11.0),
-                theme::muted(),
+                if info.thumb_failed {
+                    theme::danger()
+                } else {
+                    theme::muted()
+                },
             );
         }
     }
 
-    // Bottom fade for legibility.
-    for step in 0..8 {
-        let t = step as f32 / 8.0;
-        let band_h = 34.0;
+    // Bottom fade for legibility, inset along the rounded bottom corners so it
+    // never paints square pixels over the rounded frame.
+    let band_h = 38.0;
+    const FADE_STEPS: usize = 10;
+    for step in 0..FADE_STEPS {
+        let t = step as f32 / FADE_STEPS as f32;
         let y = image_rect.bottom() - band_h + band_h * t;
-        let alpha = (10.0 + 110.0 * t * t) as u8;
+        let strip_h = band_h / FADE_STEPS as f32;
+        let y_bottom = (y + strip_h).min(image_rect.bottom());
+        let inset = if y_bottom > image_rect.bottom() - IMAGE_RADIUS {
+            let d = (y_bottom - (image_rect.bottom() - IMAGE_RADIUS))
+                .clamp(0.0, IMAGE_RADIUS);
+            IMAGE_RADIUS - (IMAGE_RADIUS * IMAGE_RADIUS - d * d).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        let alpha = (10.0 + 125.0 * t * t) as u8;
         painter.rect_filled(
             Rect::from_min_max(
-                egui::pos2(image_rect.left(), y),
-                egui::pos2(image_rect.right(), y + band_h / 8.0 + 1.0),
+                egui::pos2(image_rect.left() + inset, y),
+                egui::pos2(image_rect.right() - inset, y_bottom + 1.0),
             ),
             0,
             Color32::from_rgba_unmultiplied(5, 6, 9, alpha),
         );
     }
 
-    // Kind badge.
-    let badge_text = info.kind_label;
-    let badge_w = 44.0;
+    // Kind badge (top-left, shifted right when the selection check is shown).
+    let badge_left = if info.selected {
+        image_rect.left() + 34.0
+    } else {
+        image_rect.left() + 8.0
+    };
     let badge_rect = Rect::from_min_size(
-        image_rect.left_top() + Vec2::new(8.0, 8.0),
-        Vec2::new(badge_w, 18.0),
+        egui::pos2(badge_left, image_rect.top() + 8.0),
+        Vec2::new(58.0, 18.0),
     );
     painter.rect_filled(
         badge_rect,
         5,
         if info.kind == MediaKind::Video {
-            Color32::from_rgba_unmultiplied(8, 10, 14, 190)
+            Color32::from_rgba_unmultiplied(8, 10, 14, 200)
         } else {
-            Color32::from_rgba_unmultiplied(8, 10, 14, 150)
+            Color32::from_rgba_unmultiplied(8, 10, 14, 165)
         },
     );
     painter.text(
         badge_rect.center(),
         Align2::CENTER_CENTER,
-        badge_text,
-        FontId::proportional(9.0),
+        info.kind_label,
+        FontId::proportional(11.0),
         if info.kind == MediaKind::Video {
             info.accent
         } else {
-            Color32::from_rgb(210, 214, 224)
+            Color32::from_rgb(226, 230, 238)
         },
     );
 
+    if info.selected {
+        let check_center = egui::pos2(image_rect.left() + 17.0, image_rect.top() + 17.0);
+        painter.circle_filled(check_center, 9.0, info.accent);
+        painter.text(
+            check_center,
+            Align2::CENTER_CENTER,
+            theme::ICON_CHECK,
+            FontId::new(10.0, egui::FontFamily::Name("icons".into())),
+            theme::contrast_on(info.accent),
+        );
+    }
+
+    // Applied / per-display chips sit bottom-right.
     if !info.displays.is_empty() {
         draw_display_badges(painter, image_rect, info.displays, info.accent);
     } else if info.applied {
         let applied_rect = Rect::from_min_size(
-            image_rect.right_top() + Vec2::new(-62.0, 8.0),
-            Vec2::new(54.0, 18.0),
+            egui::pos2(image_rect.right() - 84.0, image_rect.bottom() - 28.0),
+            Vec2::new(76.0, 18.0),
         );
         painter.rect_filled(applied_rect, 5, info.accent);
         painter.text(
             applied_rect.center(),
             Align2::CENTER_CENTER,
             info.applied_label,
-            FontId::proportional(8.5),
+            FontId::proportional(11.0),
             theme::contrast_on(info.accent),
-        );
-    } else if info.favorite || response.hovered() {
-        let star = if info.favorite {
-            theme::ICON_STAR_FILLED
-        } else {
-            theme::ICON_STAR
-        };
-        painter.text(
-            image_rect.right_top() + Vec2::new(-16.0, 17.0),
-            Align2::CENTER_CENTER,
-            star,
-            FontId::new(14.0, egui::FontFamily::Name("icons".into())),
-            if info.favorite {
-                Color32::from_rgb(240, 190, 90)
-            } else {
-                Color32::from_white_alpha(190)
-            },
         );
     }
 
-    // Text block.
+    if actions_enabled {
+        // Heart (favorite) button, top-right.
+        let heart_hovered = heart_resp
+            .as_ref()
+            .is_some_and(|response| response.hovered());
+        let heart_focused = heart_resp
+            .as_ref()
+            .is_some_and(|response| response.has_focus());
+        painter.circle_filled(
+            heart_rect.center(),
+            14.0,
+            Color32::from_rgba_unmultiplied(
+                8,
+                10,
+                14,
+                if heart_hovered || heart_focused { 225 } else { 160 },
+            ),
+        );
+        if heart_focused {
+            painter.circle_stroke(
+                heart_rect.center(),
+                14.5,
+                Stroke::new(1.5_f32, info.accent),
+            );
+        }
+        painter.text(
+            heart_rect.center(),
+            Align2::CENTER_CENTER,
+            if info.favorite {
+                theme::ICON_HEART_FILLED
+            } else {
+                theme::ICON_HEART
+            },
+            FontId::new(14.0, egui::FontFamily::Name("icons".into())),
+            if info.favorite {
+                Color32::from_rgb(244, 96, 120)
+            } else {
+                Color32::from_white_alpha(225)
+            },
+        );
+
+        // Apply pill button, bottom-left.
+        let apply_hovered = apply_resp
+            .as_ref()
+            .is_some_and(|response| response.hovered());
+        let apply_focused = apply_resp
+            .as_ref()
+            .is_some_and(|response| response.has_focus());
+        let apply_fill = if apply_hovered {
+            info.accent
+        } else {
+            info.accent.gamma_multiply(0.92)
+        };
+        painter.rect_filled(apply_rect, 8, apply_fill);
+        if apply_focused {
+            painter.rect_stroke(
+                apply_rect.expand(1.5),
+                9,
+                Stroke::new(1.5_f32, theme::text()),
+                StrokeKind::Outside,
+            );
+        }
+        let apply_fg = theme::contrast_on(info.accent);
+        painter.text(
+            egui::pos2(apply_rect.left() + 14.0, apply_rect.center().y),
+            Align2::LEFT_CENTER,
+            theme::ICON_PLAY,
+            FontId::new(10.0, egui::FontFamily::Name("icons".into())),
+            apply_fg,
+        );
+        painter.text(
+            egui::pos2(apply_rect.left() + 30.0, apply_rect.center().y),
+            Align2::LEFT_CENTER,
+            info.labels.apply,
+            apply_font,
+            apply_fg,
+        );
+
+        // Delete trash button, next to Apply, only when a local file exists.
+        if info.deletable {
+            let delete_hovered = delete_resp
+                .as_ref()
+                .is_some_and(|response| response.hovered());
+            let delete_focused = delete_resp
+                .as_ref()
+                .is_some_and(|response| response.has_focus());
+            painter.circle_filled(
+                delete_rect.center(),
+                14.0,
+                if delete_hovered {
+                    theme::danger()
+                } else {
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 165)
+                },
+            );
+            if delete_focused {
+                painter.circle_stroke(
+                    delete_rect.center(),
+                    14.5,
+                    Stroke::new(1.5_f32, theme::text()),
+                );
+            }
+            painter.text(
+                delete_rect.center(),
+                Align2::CENTER_CENTER,
+                theme::ICON_DELETE,
+                FontId::new(13.0, egui::FontFamily::Name("icons".into())),
+                if delete_hovered {
+                    Color32::WHITE
+                } else {
+                    Color32::from_white_alpha(225)
+                },
+            );
+        }
+    }
+
+    // Text block below the image, truncated by measured glyph width.
     let text_top = image_rect.bottom() + 8.0;
+    let text_width = (rect.width() - 6.0).max(20.0);
+    let name_font = FontId::proportional(12.5);
+    let subtitle_font = FontId::proportional(11.0);
     painter.text(
         egui::pos2(rect.left() + 2.0, text_top),
         Align2::LEFT_TOP,
-        truncate(info.name, 30),
-        FontId::proportional(12.5),
+        truncate_to_width(painter, info.name, &name_font, text_width),
+        name_font,
         theme::text(),
     );
     painter.text(
         egui::pos2(rect.left() + 2.0, text_top + 18.0),
         Align2::LEFT_TOP,
-        info.folder.unwrap_or(""),
-        FontId::proportional(10.0),
+        truncate_to_width(
+            painter,
+            info.subtitle.unwrap_or(""),
+            &subtitle_font,
+            text_width,
+        ),
+        subtitle_font,
         theme::muted(),
     );
 
-    if info.applied || response.hovered() {
+    // Download overlay covers the image (and its buttons) while in progress.
+    if let Some((downloaded, total)) = info.downloading {
+        painter.rect_filled(
+            image_rect,
+            IMAGE_RADIUS as u8,
+            Color32::from_rgba_unmultiplied(6, 7, 11, 190),
+        );
+        let label = if total > 0 {
+            format!(
+                "{} {}%",
+                info.downloading_label,
+                downloaded.saturating_mul(100) / total
+            )
+        } else {
+            info.downloading_label.to_string()
+        };
+        painter.text(
+            image_rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        let fraction = if total > 0 {
+            (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if fraction > 0.0 {
+            let bar_rect = Rect::from_min_size(
+                egui::pos2(image_rect.left() + 20.0, image_rect.bottom() - 24.0),
+                Vec2::new((image_rect.width() - 40.0) * fraction, 4.0),
+            );
+            painter.rect_filled(bar_rect, 2, info.accent);
+        }
+    }
+
+    if info.applied || card_response.hovered() {
         painter.rect_stroke(
             rect,
             radius,
@@ -421,8 +947,31 @@ pub fn draw_card(
             StrokeKind::Inside,
         );
     }
+    if info.selected {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            radius,
+            Stroke::new(2.5_f32, info.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if card_response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(2.0_f32, theme::text()),
+            StrokeKind::Inside,
+        );
+    }
 
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    CardResult {
+        response: card_response,
+        apply_clicked,
+        favorite_clicked,
+        delete_clicked,
+        apply_anchor: apply_rect,
+        delete_anchor: delete_rect,
+    }
 }
 
 /// Small numbered chips (1, 2, …) over a card image, one per display where
@@ -436,19 +985,20 @@ pub fn draw_display_badges(
     let height = 18.0;
     let gap = 4.0;
     let mut right = image_rect.right() - 8.0;
+    let top = image_rect.bottom() - 28.0;
     for number in displays.iter().rev() {
         let text = number.to_string();
         let width = 16.0 + text.len() as f32 * 5.5;
         let rect = Rect::from_min_max(
-            egui::pos2(right - width, image_rect.top() + 8.0),
-            egui::pos2(right, image_rect.top() + 8.0 + height),
+            egui::pos2(right - width, top),
+            egui::pos2(right, top + height),
         );
         painter.rect_filled(rect, 5, accent);
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
             text,
-            FontId::proportional(9.5),
+            FontId::proportional(11.0),
             theme::contrast_on(accent),
         );
         right -= width + gap;
@@ -474,6 +1024,35 @@ pub fn cover_uv(aspect: f32, rect: Rect) -> Rect {
         uv.max.y = 1.0 - inset;
     }
     uv
+}
+
+/// Truncates `text` with an ellipsis so it fits in `max_width` points when
+/// rendered with `font`.
+pub fn truncate_to_width(
+    painter: &egui::Painter,
+    text: &str,
+    font: &FontId,
+    max_width: f32,
+) -> String {
+    let fits = |candidate: &str| {
+        painter
+            .layout_no_wrap(candidate.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+            <= max_width
+    };
+    if fits(text) {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let candidate = format!("{}…", chars.iter().collect::<String>());
+        if fits(&candidate) {
+            return candidate;
+        }
+    }
+    "…".to_string()
 }
 
 pub fn truncate(text: &str, max: usize) -> String {
@@ -517,3 +1096,43 @@ pub fn reveal_path(path: &Path) {
     crate::util::reveal_in_explorer(path);
 }
 
+/// Placeholder cards shown while the first library scan or catalog load runs.
+pub fn skeleton_cards(ui: &mut egui::Ui) {
+    let available = ui.available_width();
+    let columns = (((available + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
+    for _row in 0..2 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
+            for _ in 0..columns {
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(CARD_W, CARD_H + CARD_TEXT_H),
+                    Sense::hover(),
+                );
+                let painter = ui.painter();
+                painter.rect_filled(rect, CARD_RADIUS as u8, theme::card());
+                let image_rect = Rect::from_min_size(
+                    rect.min + Vec2::splat(1.0),
+                    Vec2::new(rect.width() - 2.0, CARD_H - 2.0),
+                );
+                painter.rect_filled(image_rect, IMAGE_RADIUS as u8, theme::card_hover());
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        egui::pos2(rect.left() + 2.0, image_rect.bottom() + 10.0),
+                        Vec2::new(110.0, 10.0),
+                    ),
+                    4,
+                    theme::card_hover(),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        egui::pos2(rect.left() + 2.0, image_rect.bottom() + 28.0),
+                        Vec2::new(70.0, 8.0),
+                    ),
+                    4,
+                    theme::card_hover(),
+                );
+            }
+        });
+        ui.add_space(GAP);
+    }
+}

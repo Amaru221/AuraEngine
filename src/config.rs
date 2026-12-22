@@ -220,6 +220,10 @@ pub struct Config {
     pub assignments: BTreeMap<String, Assignment>,
     /// Static wallpapers captured before Aura replaced them, for restoration.
     pub originals: BTreeMap<String, String>,
+    /// Scaling mode of each captured original wallpaper. Kept separate so
+    /// configs written before this field existed still parse (fallback Fill).
+    #[serde(default)]
+    pub original_scalings: BTreeMap<String, Scaling>,
 
     pub volume: u8,
     pub muted: bool,
@@ -235,6 +239,11 @@ pub struct Config {
     pub accent_from_wallpaper: bool,
     pub apply_windows_accent: bool,
     pub accent_color: Option<[u8; 3]>,
+    /// Independent colors for the bottom playback bar. When false the bar
+    /// follows the app accent and primary surface (inverted scheme).
+    pub playback_custom: bool,
+    pub playback_bg: Option<[u8; 3]>,
+    pub playback_button: Option<[u8; 3]>,
     pub theme_preset: ThemePreset,
     pub theme_bg: Option<[u8; 3]>,
     pub window_opacity: u8,
@@ -267,6 +276,7 @@ impl Default for Config {
             favorites: Vec::new(),
             assignments: BTreeMap::new(),
             originals: BTreeMap::new(),
+            original_scalings: BTreeMap::new(),
             volume: 60,
             muted: true,
             pause_on_fullscreen: true,
@@ -278,6 +288,9 @@ impl Default for Config {
             accent_from_wallpaper: true,
             apply_windows_accent: false,
             accent_color: None,
+            playback_custom: false,
+            playback_bg: None,
+            playback_button: None,
             theme_preset: ThemePreset::Dark,
             theme_bg: None,
             window_opacity: 92,
@@ -331,9 +344,9 @@ impl Config {
 
     fn normalize(&mut self) {
         self.volume = self.volume.min(100);
-        self.window_opacity = self.window_opacity.clamp(20, 100);
-        self.nav_opacity = self.nav_opacity.clamp(20, 100);
-        self.title_opacity = self.title_opacity.clamp(20, 100);
+        self.window_opacity = self.window_opacity.clamp(40, 100);
+        self.nav_opacity = self.nav_opacity.clamp(40, 100);
+        self.title_opacity = self.title_opacity.clamp(40, 100);
         self.library_dirs.retain(|p| !p.as_os_str().is_empty());
         if self.library_dirs.is_empty() {
             let defaults = Config::default();
@@ -342,6 +355,29 @@ impl Config {
         self.favorites.sort();
         self.favorites.dedup();
         self.assignments.retain(|_, a| !a.path.as_os_str().is_empty());
+        let originals = self.originals.clone();
+        self.original_scalings
+            .retain(|key, _| originals.contains_key(key));
+    }
+
+    /// Key of the assignment entry that drives `monitor`: its own device name,
+    /// a stale key re-linked by panel identity, or the wildcard fallback.
+    pub fn assignment_key_for(&self, monitor: &MonitorInfo) -> Option<String> {
+        if self.assignments.contains_key(&monitor.key) {
+            return Some(monitor.key.clone());
+        }
+        if !monitor.id.is_empty() {
+            if let Some((key, _)) = self.assignments.iter().find(|(key, assignment)| {
+                key.as_str() != "*"
+                    && !assignment.monitor_id.is_empty()
+                    && assignment.monitor_id.eq_ignore_ascii_case(&monitor.id)
+            }) {
+                return Some(key.clone());
+            }
+        }
+        self.assignments
+            .contains_key("*")
+            .then(|| "*".to_string())
     }
 
     pub fn save(&self) -> Result<()> {
@@ -428,6 +464,9 @@ impl Config {
                 if let Some(original) = self.originals.remove(&stale) {
                     self.originals.insert(monitor.key.clone(), original);
                 }
+                if let Some(scaling) = self.original_scalings.remove(&stale) {
+                    self.original_scalings.insert(monitor.key.clone(), scaling);
+                }
                 changed = true;
             }
         }
@@ -457,6 +496,7 @@ impl Config {
             log::info!("dropping duplicate assignment for disconnected {key}");
             self.assignments.remove(&key);
             self.originals.remove(&key);
+            self.original_scalings.remove(&key);
             changed = true;
         }
 
@@ -629,6 +669,28 @@ mod tests {
             cfg.assignments[r"\\.\DISPLAY6"].path,
             PathBuf::from("C:/a.jpg")
         );
+    }
+
+    #[test]
+    fn assignment_key_resolves_identity_and_wildcard() {
+        let mut cfg = Config::default();
+        let mut assignment = Assignment::new(PathBuf::from("C:/a.jpg"), Scaling::Fill);
+        assignment.monitor_id = LG.to_string();
+        cfg.assignments
+            .insert(r"\\.\DISPLAY1".to_string(), assignment);
+        let renumbered = monitor(r"\\.\DISPLAY6", LG);
+        assert_eq!(
+            cfg.assignment_key_for(&renumbered).as_deref(),
+            Some(r"\\.\DISPLAY1")
+        );
+        cfg.assignments.clear();
+        cfg.assignments.insert(
+            "*".to_string(),
+            Assignment::new(PathBuf::from("C:/all.jpg"), Scaling::Fill),
+        );
+        assert_eq!(cfg.assignment_key_for(&renumbered).as_deref(), Some("*"));
+        cfg.assignments.clear();
+        assert_eq!(cfg.assignment_key_for(&renumbered), None);
     }
 
     #[test]

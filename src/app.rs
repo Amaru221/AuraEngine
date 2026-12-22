@@ -1,6 +1,6 @@
 ﻿//! Application state, orchestration and event handling.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -45,6 +45,20 @@ pub enum Filter {
     Favorites,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SortOrder {
+    #[default]
+    Recent,
+    Name,
+    Size,
+}
+
+impl SortOrder {
+    pub fn all() -> [SortOrder; 3] {
+        [SortOrder::Recent, SortOrder::Name, SortOrder::Size]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
     Info,
@@ -54,6 +68,7 @@ pub enum ToastKind {
 pub struct Toast {
     pub text: String,
     pub kind: ToastKind,
+    pub duration: Duration,
     pub until: Instant,
 }
 
@@ -71,11 +86,40 @@ pub struct RemoteSearchResult {
     pub result: Result<Vec<RemoteItem>, SearchError>,
 }
 
-pub struct DownloadResult {
-    pub id: String,
-    pub path: Result<PathBuf, String>,
-    pub apply: bool,
-    pub title: String,
+pub enum DownloadEvent {
+    Progress {
+        id: String,
+        downloaded: u64,
+        total: u64,
+    },
+    Done {
+        id: String,
+        path: Result<PathBuf, String>,
+        apply: bool,
+        target: Option<String>,
+        title: String,
+    },
+    Cancelled {
+        id: String,
+    },
+}
+
+/// Styled popover opened from a card's Apply button.
+#[derive(Clone)]
+pub struct ApplyMenuState {
+    pub path: PathBuf,
+    /// When set, the wallpaper is still remote and selecting a screen
+    /// downloads it first.
+    pub remote: Option<RemoteItem>,
+    pub anchor: egui::Rect,
+}
+
+/// Styled popover asking confirmation before deleting a local file.
+#[derive(Clone)]
+pub struct DeleteConfirmState {
+    pub path: PathBuf,
+    pub name: String,
+    pub anchor: egui::Rect,
 }
 
 pub struct AuraApp {
@@ -90,12 +134,17 @@ pub struct AuraApp {
     pub scanning: bool,
     pub scan_tx: Sender<ScanEvent>,
     pub scan_rx: Receiver<ScanEvent>,
+    /// Identifies the newest scan; older events are ignored.
+    scan_seq: u64,
+    scan_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub query: String,
     pub filter: Filter,
-    /// Cached result of `(query, filter, items, favorites)`. Rebuilt only when
-    /// one of those inputs changes, not on every frame.
+    pub sort: SortOrder,
+    pub folder_filter: Option<String>,
+    /// Cached result of `(query, filter, sort, folder, items, favorites)`.
+    /// Rebuilt only when one of those inputs changes, not on every frame.
     filtered: Arc<Vec<usize>>,
-    filter_key: (String, Filter, usize, usize),
+    filter_key: (String, Filter, SortOrder, Option<String>, usize, usize),
     filter_dirty: bool,
     /// O(1) favorite lookups for cards and filters.
     pub favorites: HashSet<PathBuf>,
@@ -104,6 +153,9 @@ pub struct AuraApp {
     pub thumb_rx: Receiver<ThumbResult>,
     pub thumbs: HashMap<String, ThumbEntry>,
     pub thumb_requests: HashSet<String>,
+    /// Keys whose thumbnail generation failed. Kept so broken files (or a
+    /// missing mpv) are not retried again on every repaint.
+    pub thumb_failed: HashSet<String>,
     thumb_tick: u64,
 
     pub remote: Arc<Vec<RemoteItem>>,
@@ -119,9 +171,11 @@ pub struct AuraApp {
     /// Explore is fetched on first visit instead of during startup.
     pub explore_loaded: bool,
 
-    pub download_tx: Sender<DownloadResult>,
-    pub download_rx: Receiver<DownloadResult>,
+    pub download_tx: Sender<DownloadEvent>,
+    pub download_rx: Receiver<DownloadEvent>,
     pub downloading: HashSet<String>,
+    pub download_progress: HashMap<String, (u64, u64)>,
+    download_cancel: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
 
     pub install_rx: Option<Receiver<InstallEvent>>,
     pub installing: bool,
@@ -137,7 +191,9 @@ pub struct AuraApp {
     /// Bitmask shared with the pause watcher: 1 fullscreen, 2 occlusion,
     /// 4 battery. Disabled checks are never queried.
     pause_flags: Arc<AtomicU8>,
-    pub toast: Option<Toast>,
+    /// Shared with the pause watcher: whether any wallpaper instance is alive.
+    watcher_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub toasts: VecDeque<Toast>,
     /// Startup wallpaper restores emit "wallpaper applied" toasts that would
     /// replace the update notice; ignore informational toasts briefly.
     pub suppress_info_until: Option<Instant>,
@@ -148,6 +204,15 @@ pub struct AuraApp {
     pub hud_page_anim: f32,
     /// Smoothly animated position of the Cinematic/Dock carousel.
     pub hud_carousel: f32,
+    /// Set by the HUD each frame while its slide/carousel animation has not
+    /// settled, so an idle HUD can stop repainting at 60 Hz.
+    pub hud_animating: bool,
+    /// Screen chooser modal inside the HUD (Enter / click opens it).
+    pub hud_apply_open: bool,
+    pub hud_apply_index: usize,
+    /// Remaining frames to keep asking Windows for HUD keyboard focus after
+    /// opening the overlay from a global hotkey.
+    pub hud_focus_attempts: u8,
 
     pub update_available: Option<UpdateInfo>,
     pub update_checked: bool,
@@ -192,6 +257,30 @@ pub struct AuraApp {
     pub monitor_scaling: HashMap<String, Scaling>,
     pub retry_counts: HashMap<String, u32>,
     pub confirm_reset: bool,
+    /// Set by the global "focus search" shortcut; consumed by the Library
+    /// toolbar on the next frame.
+    pub focus_search: bool,
+    /// Last card applied from the library, used to debounce the two clicks of
+    /// a double click so they do not restart the wallpaper twice.
+    pub last_apply_click: Option<(PathBuf, Instant)>,
+    /// Screen rectangles of the Displays map for the current frame, used to
+    /// route a file dropped onto the map to that specific monitor.
+    pub monitor_map_rects: Vec<(String, egui::Rect)>,
+    /// Ctrl+click multi-selection in the library (for batch favorite/clear).
+    pub selection: HashSet<PathBuf>,
+    pub apply_menu: Option<ApplyMenuState>,
+    pub delete_confirm: Option<DeleteConfirmState>,
+    /// Screen currently selected on the Displays page (defaults to screen 1).
+    pub selected_monitor: Option<String>,
+    /// Target screen for the bottom playback bar (`None` = all screens).
+    pub playback_target: Option<String>,
+    pub playback_target_open: bool,
+    pub playback_target_anchor: egui::Rect,
+    pub settings_query: String,
+    pub settings_show_keys: bool,
+    pub last_saved_at: Option<Instant>,
+    /// Whether the HUD snapshot was narrowed by a Library filter/search.
+    pub hud_filtered: bool,
 }
 
 /// Global shortcuts are suspended while a fullscreen app is foreground so the
@@ -199,6 +288,20 @@ pub struct AuraApp {
 /// it is open, so shortcuts stay enabled then.
 fn hotkeys_enabled(fullscreen: bool, hud_open: bool) -> bool {
     !fullscreen || hud_open
+}
+
+/// Index of the wallpaper after `delta` from `current` on a list of `len`
+/// items. With no active wallpaper, "next" starts at the first item and
+/// "previous" wraps to the last one.
+fn step_index(current: Option<usize>, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match current {
+        Some(index) => (index as isize + delta).rem_euclid(len as isize) as usize,
+        None if delta < 0 => len - 1,
+        None => 0,
+    }
 }
 
 const PAUSE_FULLSCREEN: u8 = 1;
@@ -284,6 +387,10 @@ impl AuraApp {
         initial_action: Option<String>,
     ) -> Self {
         util::ensure_dirs();
+        std::thread::Builder::new()
+            .name("aura-cache-cleanup".into())
+            .spawn(util::cleanup_caches)
+            .ok();
         let first_run = !util::config_path().exists();
         let mut cfg = Config::load();
         if first_run {
@@ -350,17 +457,25 @@ impl AuraApp {
         let (pause_tx, pause_rx) = crossbeam_channel::bounded::<PauseEnv>(1);
         let (accent_tx, accent_rx) = crossbeam_channel::unbounded();
         let pause_flags = Arc::new(AtomicU8::new(pause_flags(&cfg)));
+        let watcher_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         // Fullscreen/occlusion/battery detection enumerates every top-level
         // window, so it runs off the UI thread. Disabled checks (and checks
         // that are irrelevant for the current configuration) are skipped
         // entirely instead of enumerating all windows for nothing.
         let watcher_flags = pause_flags.clone();
+        let watcher_busy_flag = watcher_busy.clone();
         std::thread::Builder::new()
             .name("aura-pause-watch".into())
             .spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(700));
                 let flags = watcher_flags.load(Ordering::Relaxed);
+                // Nothing is playing and every pause check is disabled: do not
+                // enumerate all top-level windows for nothing.
+                if flags == 0 && !watcher_busy_flag.load(Ordering::Relaxed) {
+                    let _ = pause_tx.try_send(PauseEnv::default());
+                    continue;
+                }
                 // Fullscreen is always measured because it also suspends the
                 // global shortcuts; occlusion is config-gated. Both checks
                 // share a single window enumeration.
@@ -387,16 +502,21 @@ impl AuraApp {
             scanning: true,
             scan_tx,
             scan_rx,
+            scan_seq: 0,
+            scan_cancel: None,
             query: String::new(),
             filter: Filter::All,
+            sort: SortOrder::Recent,
+            folder_filter: None,
             filtered: Arc::new(Vec::new()),
-            filter_key: (String::new(), Filter::All, 0, 0),
+            filter_key: (String::new(), Filter::All, SortOrder::Recent, None, 0, 0),
             filter_dirty: true,
             favorites: cfg.favorites.iter().cloned().collect(),
             thumb_tx,
             thumb_rx,
             thumbs: HashMap::new(),
             thumb_requests: HashSet::new(),
+            thumb_failed: HashSet::new(),
             thumb_tick: 0,
             remote: Arc::new(Vec::new()),
             remote_provider: Provider::Bing,
@@ -412,6 +532,8 @@ impl AuraApp {
             download_tx,
             download_rx,
             downloading: HashSet::new(),
+            download_progress: HashMap::new(),
+            download_cancel: HashMap::new(),
             install_rx: None,
             installing: false,
             install_stage: String::new(),
@@ -421,13 +543,18 @@ impl AuraApp {
             accent_rx,
             accent_seq: 0,
             pause_flags,
-            toast: None,
+            watcher_busy,
+            toasts: VecDeque::new(),
             suppress_info_until: Some(Instant::now() + Duration::from_secs(5)),
             hud_open: false,
             hud_index: 0,
             hud_items: Vec::new(),
             hud_page_anim: 0.0,
             hud_carousel: 0.0,
+            hud_animating: false,
+            hud_apply_open: false,
+            hud_apply_index: 0,
+            hud_focus_attempts: 0,
             update_available: None,
             update_checked: false,
             update_checking: false,
@@ -461,6 +588,20 @@ impl AuraApp {
             monitor_scaling: HashMap::new(),
             retry_counts: HashMap::new(),
             confirm_reset: false,
+            focus_search: false,
+            last_apply_click: None,
+            monitor_map_rects: Vec::new(),
+            selection: HashSet::new(),
+            apply_menu: None,
+            delete_confirm: None,
+            selected_monitor: None,
+            playback_target: None,
+            playback_target_open: false,
+            playback_target_anchor: egui::Rect::NOTHING,
+            settings_query: String::new(),
+            settings_show_keys: false,
+            last_saved_at: None,
+            hud_filtered: false,
             cfg,
             strings,
             nav: Nav::Library,
@@ -476,7 +617,7 @@ impl AuraApp {
         std::thread::Builder::new()
             .name("aura-ticker".into())
             .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(1000));
+                std::thread::sleep(Duration::from_millis(2000));
                 repaint_ctx.request_repaint();
             })
             .ok();
@@ -506,17 +647,36 @@ impl AuraApp {
     }
 
     pub fn save_now(&mut self) {
-        if let Err(err) = self.cfg.save() {
-            log::error!("save config: {err:#}");
+        match self.cfg.save() {
+            Ok(()) => self.last_saved_at = Some(Instant::now()),
+            Err(err) => log::error!("save config: {err:#}"),
         }
         self.dirty = false;
     }
 
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
-        self.toast = Some(Toast {
+        let duration = match kind {
+            ToastKind::Info => Duration::from_secs(4),
+            ToastKind::Error => Duration::from_secs(7),
+        };
+        self.toast_for(text, kind, duration);
+    }
+
+    pub fn toast_for(&mut self, text: impl Into<String>, kind: ToastKind, duration: Duration) {
+        let now = Instant::now();
+        // Cap the queue so a burst of background notifications cannot build an
+        // arbitrarily long backlog.
+        if self.toasts.len() >= 5 {
+            self.toasts.pop_front();
+            if let Some(next) = self.toasts.front_mut() {
+                next.until = now + next.duration;
+            }
+        }
+        self.toasts.push_back(Toast {
             text: text.into(),
             kind,
-            until: Instant::now() + Duration::from_secs(4),
+            duration,
+            until: now + duration,
         });
     }
 
@@ -546,8 +706,16 @@ impl AuraApp {
     // -----------------------------------------------------------------------
 
     pub fn rescan(&mut self) {
+        if let Some(previous) = self.scan_cancel.take() {
+            previous.store(true, Ordering::Relaxed);
+        }
+        self.scan_seq = self.scan_seq.wrapping_add(1);
         self.scanning = true;
-        scanner::scan_async(self.cfg.library_dirs.clone(), self.scan_tx.clone());
+        self.scan_cancel = Some(scanner::scan_async(
+            self.cfg.library_dirs.clone(),
+            self.scan_tx.clone(),
+            self.scan_seq,
+        ));
     }
 
     pub fn invalidate_filter(&mut self) {
@@ -561,6 +729,8 @@ impl AuraApp {
         let key = (
             self.query.clone(),
             self.filter,
+            self.sort,
+            self.folder_filter.clone(),
             self.items.len(),
             self.cfg.favorites.len(),
         );
@@ -575,8 +745,24 @@ impl AuraApp {
                     Filter::Images => item.kind == MediaKind::Image,
                     Filter::Favorites => self.favorites.contains(&item.path),
                 };
-                if kind_ok && (empty || item.search_key.contains(&query)) {
+                let folder_ok = self
+                    .folder_filter
+                    .as_ref()
+                    .is_none_or(|folder| &item.folder == folder);
+                if kind_ok && folder_ok && (empty || item.search_key.contains(&query)) {
                     indices.push(index);
+                }
+            }
+            match self.sort {
+                SortOrder::Recent => {}
+                SortOrder::Name => indices.sort_by(|&a, &b| {
+                    self.items[a]
+                        .name
+                        .to_lowercase()
+                        .cmp(&self.items[b].name.to_lowercase())
+                }),
+                SortOrder::Size => {
+                    indices.sort_by(|&a, &b| self.items[b].size.cmp(&self.items[a].size))
                 }
             }
             self.filtered = Arc::new(indices);
@@ -644,7 +830,11 @@ impl AuraApp {
             return;
         }
         self.touch_thumb(&key);
-        if self.thumbs.contains_key(&key) || !self.thumb_requests.insert(key.clone()) {
+        if self.thumb_failed.contains(&key)
+            || self.thumbs.contains_key(&key)
+            || self.thumb_requests.len() >= 48
+            || !self.thumb_requests.insert(key.clone())
+        {
             return;
         }
         let _ = self.thumb_tx.send(ThumbRequest::Local {
@@ -658,7 +848,11 @@ impl AuraApp {
     pub fn request_remote_thumb(&mut self, item: &RemoteItem) {
         let key = item.thumb_key();
         self.touch_thumb(key);
-        if self.thumbs.contains_key(key) || !self.thumb_requests.insert(key.to_string()) {
+        if self.thumb_failed.contains(key)
+            || self.thumbs.contains_key(key)
+            || self.thumb_requests.len() >= 48
+            || !self.thumb_requests.insert(key.to_string())
+        {
             return;
         }
         let _ = self.thumb_tx.send(ThumbRequest::Remote {
@@ -703,6 +897,9 @@ impl AuraApp {
             budget -= 1;
             self.thumb_requests.remove(&result.key);
             let Some(raw) = result.image else {
+                // Remember the failure so the card does not re-queue a
+                // doomed decode/mpv extraction on every frame.
+                self.thumb_failed.insert(result.key);
                 continue;
             };
             let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -782,6 +979,17 @@ impl AuraApp {
     }
 
     pub fn download_remote(&mut self, item: RemoteItem, apply: bool) {
+        self.download_remote_to(item, apply, None);
+    }
+
+    /// Downloads an online wallpaper and, when `apply` is true, applies it to
+    /// `target` (`None` = every monitor, `Some(key)` = one screen).
+    pub fn download_remote_to(
+        &mut self,
+        item: RemoteItem,
+        apply: bool,
+        target: Option<String>,
+    ) {
         if !self.downloading.insert(item.id.clone()) {
             return;
         }
@@ -789,18 +997,59 @@ impl AuraApp {
         let dest = util::online_dir();
         let id = item.id.clone();
         let title = item.title.clone();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.download_cancel.insert(id.clone(), cancel.clone());
+        self.download_progress.insert(id.clone(), (0, 0));
         std::thread::Builder::new()
             .name("aura-download".into())
             .spawn(move || {
-                let path = online::download(&item, &dest, None).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(DownloadResult {
-                    id,
-                    path,
-                    apply,
-                    title,
-                });
+                let progress_tx = tx.clone();
+                let progress_id = id.clone();
+                let progress = move |downloaded: u64, total: u64| {
+                    let _ = progress_tx.send(DownloadEvent::Progress {
+                        id: progress_id.clone(),
+                        downloaded,
+                        total,
+                    });
+                };
+                match online::download_cancellable(
+                    &item,
+                    &dest,
+                    Some(&progress),
+                    Some(&cancel),
+                ) {
+                    Ok(path) => {
+                        let _ = tx.send(DownloadEvent::Done {
+                            id,
+                            path: Ok(path),
+                            apply,
+                            target,
+                            title,
+                        });
+                    }
+                    Err(err) => {
+                        let message = format!("{err:#}");
+                        if message.contains("cancelled") {
+                            let _ = tx.send(DownloadEvent::Cancelled { id });
+                        } else {
+                            let _ = tx.send(DownloadEvent::Done {
+                                id,
+                                path: Err(message),
+                                apply,
+                                target,
+                                title,
+                            });
+                        }
+                    }
+                }
             })
             .ok();
+    }
+
+    pub fn cancel_download(&mut self, id: &str) {
+        if let Some(flag) = self.download_cancel.get(id) {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -808,8 +1057,20 @@ impl AuraApp {
     // -----------------------------------------------------------------------
 
     pub fn apply_media(&mut self, path: &Path, target: Option<String>) {
+        if !crate::config::is_supported_media(path) {
+            self.error(format!(
+                "{}: {}",
+                self.strings.error_unsupported_media,
+                path.display()
+            ));
+            return;
+        }
         if !path.exists() {
-            self.error(format!("{}: file not found", path.display()));
+            self.error(format!(
+                "{}: {}",
+                self.strings.error_file_not_found,
+                path.display()
+            ));
             return;
         }
         let kind = MediaKind::from_path(path);
@@ -819,7 +1080,7 @@ impl AuraApp {
             _ => self.monitors.iter().map(|m| m.key.clone()).collect(),
         };
         if keys.is_empty() {
-            self.error("No displays detected");
+            self.error(self.strings.no_displays);
             return;
         }
 
@@ -838,13 +1099,20 @@ impl AuraApp {
                 .cfg
                 .assignment_for(key)
                 .map(|a| a.scaling)
+                .or_else(|| self.monitor_scaling.get(key).copied())
                 .unwrap_or(Scaling::Fill);
 
-            // Remember the static wallpaper that was active before Aura.
+            // Remember the static wallpaper that was active before Aura,
+            // including its fit/fill mode so stopping Aura restores it as it was.
             if !self.cfg.originals.contains_key(key) {
                 if let Ok(wall) = static_wallpaper::get_wallpaper_for(&monitor, Some(index)) {
                     if !wall.is_empty() && Path::new(&wall) != path {
                         self.cfg.originals.insert(key.clone(), wall);
+                        if let Some(original_scaling) = static_wallpaper::get_scaling() {
+                            self.cfg
+                                .original_scalings
+                                .insert(key.clone(), original_scaling);
+                        }
                     }
                 }
             }
@@ -957,9 +1225,72 @@ impl AuraApp {
         self.engine.stop_all();
         self.restore_originals();
         self.cfg.originals.clear();
+        self.cfg.original_scalings.clear();
         self.cfg.assignments.clear();
         self.mark_dirty();
         self.info(self.strings.toast_stopped);
+    }
+
+    /// Permanently deletes a local wallpaper file from disk and cleans every
+    /// reference to it (favorites, selection, library and assignments). If it
+    /// was currently playing on a screen, that screen is stopped and its
+    /// captured original wallpaper is restored.
+    pub fn delete_media(&mut self, path: &Path) {
+        if !path.is_file() {
+            self.error(self.strings.error_file_not_found);
+            return;
+        }
+        if let Err(err) = std::fs::remove_file(path) {
+            log::error!("delete {}: {err:#}", path.display());
+            self.error(format!("{}: {err}", self.strings.toast_delete_failed));
+            return;
+        }
+
+        self.favorites.remove(path);
+        self.cfg.favorites.retain(|favorite| favorite != path);
+        self.selection.remove(path);
+        self.items.retain(|item| item.path != path);
+
+        let monitors = self.monitors.clone();
+        for monitor in &monitors {
+            let assigned = monitor_assignment(&self.cfg.assignments, monitor)
+                .is_some_and(|assignment| assignment.path == path);
+            if assigned {
+                self.engine.stop_monitor(&monitor.key);
+                self.restore_original_for(&monitor.key, monitor);
+                if let Some(key) = self.cfg.assignment_key_for(monitor) {
+                    self.cfg.clear_assignment(&key);
+                }
+            }
+        }
+        self.cfg.assignments.retain(|_, assignment| assignment.path != path);
+        if self.cfg.last_applied.as_deref() == Some(path) {
+            self.cfg.last_applied = None;
+        }
+        self.invalidate_filter();
+        self.mark_dirty();
+        self.info(self.strings.toast_deleted);
+    }
+
+    /// Restores the static wallpaper captured for `key` (used by "stop here").
+    pub fn restore_original_for(&mut self, key: &str, monitor: &win::MonitorInfo) {
+        let Some(path) = self.cfg.originals.remove(key) else {
+            return;
+        };
+        let scaling = self
+            .cfg
+            .original_scalings
+            .remove(key)
+            .unwrap_or(Scaling::Fill);
+        if Path::new(&path).exists() {
+            let index = self.monitors.iter().position(|m| m.key == key);
+            let _ = static_wallpaper::set_wallpaper_for(
+                monitor,
+                index,
+                Path::new(&path),
+                scaling,
+            );
+        }
     }
 
     pub fn restore_originals(&mut self) {
@@ -967,11 +1298,17 @@ impl AuraApp {
             if let Some(index) = self.monitors.iter().position(|m| m.key == key) {
                 if Path::new(&path).exists() {
                     let monitor = self.monitors[index].clone();
+                    let scaling = self
+                        .cfg
+                        .original_scalings
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(Scaling::Fill);
                     let _ = static_wallpaper::set_wallpaper_for(
                         &monitor,
                         Some(index),
                         Path::new(&path),
-                        Scaling::Fill,
+                        scaling,
                     );
                 }
             }
@@ -979,39 +1316,21 @@ impl AuraApp {
     }
 
     fn restore_assignments(&mut self) {
-        // Drop assignments whose files disappeared (deleted downloads, temp
-        // files, moved library folders) instead of creating black hosts.
-        let missing: Vec<String> = self
-            .cfg
-            .assignments
-            .iter()
-            .filter(|(_, assignment)| !assignment.path.exists())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in missing {
-            log::warn!("removing missing assignment for {key}");
-            self.cfg.assignments.remove(&key);
-            self.mark_dirty();
-        }
-        if self
-            .cfg
-            .last_applied
-            .as_ref()
-            .is_some_and(|path| !path.exists())
-        {
-            self.cfg.last_applied = None;
-            self.mark_dirty();
-        }
-
+        // Assignments whose file is temporarily unavailable (unplugged USB
+        // drive, offline network share, external disk not mounted yet) are
+        // kept in the config instead of being deleted forever; they simply do
+        // not start a black host and are retried when the monitor/wallpaper
+        // changes or on the next launch.
         let monitors = self.monitors.clone();
         for monitor in &monitors {
             if let Some(assignment) = monitor_assignment(&self.cfg.assignments, monitor).cloned() {
                 if assignment.path.exists() {
                     self.apply_media(&assignment.path, Some(monitor.key.clone()));
                 } else {
-                    log::warn!("missing assigned wallpaper: {}", assignment.path.display());
-                    self.cfg.clear_assignment(&monitor.key);
-                    self.mark_dirty();
+                    log::warn!(
+                        "assigned wallpaper is currently unavailable: {}",
+                        assignment.path.display()
+                    );
                 }
             }
         }
@@ -1075,22 +1394,77 @@ impl AuraApp {
     }
 
     pub fn next_wallpaper(&mut self, delta: isize) {
+        self.next_wallpaper_for(delta, None);
+    }
+
+    /// Steps through the library. When a screen key is given, the current
+    /// wallpaper of that screen drives the step and only that screen receives
+    /// the new wallpaper; `None` keeps the global behaviour.
+    pub fn next_wallpaper_for(&mut self, delta: isize, target: Option<String>) {
         if self.items.is_empty() {
             self.error(self.strings.empty_library);
             return;
         }
-        let current = self
-            .cfg
-            .last_applied
-            .as_ref()
-            .and_then(|current| self.items.iter().position(|i| &i.path == current));
-        let len = self.items.len() as isize;
-        let index = match current {
-            Some(index) => (index as isize + delta).rem_euclid(len) as usize,
-            None => 0,
+        if let Some(key) = target {
+            let Some(monitor) = self
+                .monitors
+                .iter()
+                .find(|monitor| monitor.key == key)
+                .cloned()
+            else {
+                return;
+            };
+            let current = self
+                .assignment_for_monitor(&monitor)
+                .map(|assignment| assignment.path.clone())
+                .and_then(|path| self.items.iter().position(|item| item.path == path));
+            let index = step_index(current, delta, self.items.len());
+            let path = self.items[index].path.clone();
+            self.apply_media(&path, Some(key));
+        } else {
+            let current = self
+                .cfg
+                .last_applied
+                .as_ref()
+                .and_then(|current| self.items.iter().position(|i| &i.path == current));
+            let index = step_index(current, delta, self.items.len());
+            let path = self.items[index].path.clone();
+            self.apply_media(&path, None);
+        }
+    }
+
+    /// Stops playback for one screen (or all screens when `target` is `None`),
+    /// restoring that screen's captured original wallpaper.
+    pub fn stop_for_target(&mut self, target: Option<String>) {
+        let Some(key) = target else {
+            self.stop_all();
+            return;
         };
-        let path = self.items[index].path.clone();
-        self.apply_media(&path, None);
+        let Some(monitor) = self
+            .monitors
+            .iter()
+            .find(|monitor| monitor.key == key)
+            .cloned()
+        else {
+            return;
+        };
+        self.engine.stop_monitor(&monitor.key);
+        self.restore_original_for(&monitor.key, &monitor);
+        if let Some(assignment_key) = self.cfg.assignment_key_for(&monitor) {
+            self.cfg.clear_assignment(&assignment_key);
+        }
+        self.mark_dirty();
+        self.info(self.strings.toast_stopped);
+    }
+
+    /// Toggles pause for the selected playback target and reports the state.
+    pub fn toggle_pause_for_target(&mut self, target: Option<String>) {
+        let paused = self.engine.toggle_pause_for(target.as_deref());
+        if paused {
+            self.info(self.strings.toast_paused);
+        } else {
+            self.info(self.strings.toast_resumed);
+        }
     }
 
     pub fn update_accent_from(&mut self, path: &Path) {
@@ -1199,11 +1573,11 @@ impl AuraApp {
         };
         self.update_notified = true;
         self.update_toast_at = None;
-        self.toast = Some(Toast {
-            text: format!("{}: v{}", self.strings.update_available, info.version),
-            kind: ToastKind::Info,
-            until: Instant::now() + Duration::from_secs(6),
-        });
+        self.toast_for(
+            format!("{}: v{}", self.strings.update_available, info.version),
+            ToastKind::Info,
+            Duration::from_secs(6),
+        );
         // Do not reopen the window here: if the user closed Aura to the tray, an
         // update notice must not bring it back. The toast is shown the next time
         // the window is opened.
@@ -1389,13 +1763,28 @@ impl AuraApp {
         let mut done = false;
         for event in events {
             match event {
-                InstallEvent::Stage(stage) => self.install_stage = stage,
+                InstallEvent::Stage(stage) => {
+                    self.install_stage = match stage {
+                        installer::InstallStage::Contacting => {
+                            self.strings.install_contacting.to_string()
+                        }
+                        installer::InstallStage::Downloading(asset) => format!(
+                            "{} {asset}",
+                            self.strings.install_downloading
+                        ),
+                        installer::InstallStage::Extracting => {
+                            self.strings.install_extracting.to_string()
+                        }
+                    };
+                }
                 InstallEvent::Progress { downloaded, total } => {
                     self.install_progress = (downloaded, total)
                 }
                 InstallEvent::Done(path) => {
                     self.cfg.mpv_path = Some(path);
                     self.engine.refresh_mpv(self.cfg.mpv_path.clone());
+                    // Video thumbnails that failed for lack of mpv can work now.
+                    self.thumb_failed.clear();
                     self.mpv_version = self
                         .engine
                         .mpv_path()
@@ -1508,9 +1897,16 @@ impl AuraApp {
     pub fn open_switcher(&mut self) {
         if self.hud_open {
             self.hud_open = false;
+            self.hud_apply_open = false;
             return;
         }
+        self.hud_apply_open = false;
+        self.hud_apply_index = 0;
+        self.hud_focus_attempts = 45;
         let items = self.filtered_items();
+        self.hud_filtered = !self.query.trim().is_empty()
+            || self.filter != Filter::All
+            || self.folder_filter.is_some();
         log::info!("quick switcher: opening with {} items", items.len());
         if items.is_empty() {
             self.error(self.strings.hud_empty);
@@ -1534,13 +1930,38 @@ impl AuraApp {
         }
         self.quitting = true;
         log::info!("quit requested; watchdog will force exit in 3s if shutdown hangs");
+        // Persist pending edits now: the watchdog can force-exit the process
+        // before the debounced save in `update` gets a chance to run.
+        self.save_now();
+        let restore = self.cfg.restore_on_exit.then(|| {
+            let originals: Vec<(String, String, Scaling)> = self
+                .cfg
+                .originals
+                .iter()
+                .map(|(key, path)| {
+                    (
+                        key.clone(),
+                        path.clone(),
+                        self.cfg
+                            .original_scalings
+                            .get(key)
+                            .copied()
+                            .unwrap_or(Scaling::Fill),
+                    )
+                })
+                .collect();
+            (originals, self.monitors.clone())
+        });
         // The engine shutdown / wallpaper restore can block on a stuck mpv
         // process. Guarantee a real process exit, especially from the tray.
         let _ = std::thread::Builder::new()
             .name("aura-quit-watchdog".into())
-            .spawn(|| {
+            .spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
                 log::warn!("graceful quit timed out; forcing process exit");
+                if let Some((originals, monitors)) = restore {
+                    static_wallpaper::restore_snapshot(&originals, &monitors);
+                }
                 std::process::exit(0);
             });
     }
@@ -1655,6 +2076,8 @@ impl AuraApp {
     fn poll_pause(&mut self) {
         self.pause_flags
             .store(pause_flags(&self.cfg), Ordering::Relaxed);
+        self.watcher_busy
+            .store(self.engine.running_count() > 0, Ordering::Relaxed);
 
         // The watcher thread does the expensive window enumeration; only the
         // newest snapshot matters, so drain without applying stale states.
@@ -1680,12 +2103,38 @@ impl AuraApp {
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        // When the drop lands on a screen of the Displays map, apply only to
+        // that monitor; anywhere else keeps the "all monitors" behaviour.
+        let target = if self.nav == Nav::Monitors {
+            ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()))
+                .and_then(|pos| {
+                    self.monitor_map_rects
+                        .iter()
+                        .find(|(_, rect)| rect.contains(pos))
+                        .map(|(key, _)| key.clone())
+                })
+        } else {
+            None
+        };
+        let mut added_folder = false;
         for file in dropped {
-            if let Some(path) = file.path {
-                if crate::config::is_supported_media(&path) {
-                    self.apply_media(&path, None);
-                }
+            let Some(path) = file.path else {
+                continue;
+            };
+            if path.is_dir() {
+                self.cfg.add_library_dir(path);
+                added_folder = true;
+            } else if crate::config::is_supported_media(&path) {
+                self.apply_media(&path, target.clone());
             }
+        }
+        if added_folder {
+            self.mark_dirty();
+            self.rescan();
+            self.info(self.strings.toast_folder_added);
         }
     }
 
@@ -1784,16 +2233,20 @@ impl eframe::App for AuraApp {
 
         while let Ok(event) = self.scan_rx.try_recv() {
             match event {
-                ScanEvent::Progress => {}
-                ScanEvent::Done(items) => {
+                ScanEvent::Progress { seq } if seq == self.scan_seq => {}
+                ScanEvent::Done { seq, items } if seq == self.scan_seq => {
                     self.items = items;
                     self.scanning = false;
+                    self.scan_cancel = None;
                     self.invalidate_filter();
                 }
-                ScanEvent::Failed(error) => {
+                ScanEvent::Failed { seq, error } if seq == self.scan_seq => {
                     self.scanning = false;
+                    self.scan_cancel = None;
                     self.error(error);
                 }
+                // Stale event from a scan superseded by `rescan`.
+                _ => {}
             }
         }
 
@@ -1818,26 +2271,54 @@ impl eframe::App for AuraApp {
             }
         }
 
-        while let Ok(result) = self.download_rx.try_recv() {
-            match &result.path {
-                Ok(path) => {
-                    let path = path.clone();
-                    self.info(format!("{}: {}", self.strings.toast_download_done, result.title));
-                    if let Some(item) = scanner::item_for(&path) {
-                        if !self.items.iter().any(|i| i.path == item.path) {
-                            self.items.insert(0, item);
-                            self.invalidate_filter();
+        while let Ok(event) = self.download_rx.try_recv() {
+            match event {
+                DownloadEvent::Progress {
+                    id,
+                    downloaded,
+                    total,
+                } => {
+                    self.download_progress.insert(id, (downloaded, total));
+                }
+                DownloadEvent::Cancelled { id } => {
+                    log::info!("download cancelled: {id}");
+                    self.downloading.remove(&id);
+                    self.download_progress.remove(&id);
+                    self.download_cancel.remove(&id);
+                    self.info(self.strings.toast_download_cancelled);
+                }
+                DownloadEvent::Done {
+                    id,
+                    path,
+                    apply,
+                    target,
+                    title,
+                } => {
+                    match path {
+                        Ok(path) => {
+                            self.info(format!(
+                                "{}: {}",
+                                self.strings.toast_download_done, title
+                            ));
+                            if let Some(item) = scanner::item_for(&path) {
+                                if !self.items.iter().any(|i| i.path == item.path) {
+                                    self.items.insert(0, item);
+                                    self.invalidate_filter();
+                                }
+                            }
+                            if apply {
+                                self.apply_media(&path, target);
+                            }
+                        }
+                        Err(error) => {
+                            self.error(format!("{}: {error}", self.strings.download_failed));
                         }
                     }
-                    if result.apply {
-                        self.apply_media(&path, None);
-                    }
-                }
-                Err(error) => {
-                    self.error(format!("{}: {error}", self.strings.download_failed));
+                    self.downloading.remove(&id);
+                    self.download_progress.remove(&id);
+                    self.download_cancel.remove(&id);
                 }
             }
-            self.downloading.remove(&result.id);
         }
 
         if self.nav == Nav::Explore && !self.explore_loaded {
@@ -1891,9 +2372,14 @@ impl eframe::App for AuraApp {
             std::process::exit(0);
         }
 
-        if let Some(toast) = &self.toast {
-            if Instant::now() > toast.until {
-                self.toast = None;
+        while self
+            .toasts
+            .front()
+            .is_some_and(|toast| Instant::now() > toast.until)
+        {
+            self.toasts.pop_front();
+            if let Some(next) = self.toasts.front_mut() {
+                next.until = Instant::now() + next.duration;
             }
         }
 
@@ -1925,11 +2411,15 @@ impl eframe::App for AuraApp {
             || self.installing
             || self.update_checking
             || self.update_downloading
-            || self.toast.is_some();
+            || !self.toasts.is_empty();
         let interval = if self.hud_open {
-            16
+            if self.hud_animating || self.hud_focus_attempts > 0 {
+                16
+            } else {
+                100
+            }
         } else if self.hidden {
-            500
+            700
         } else if busy {
             50
         } else {
@@ -1968,7 +2458,7 @@ pub fn run(hidden: bool, action: Option<String>) -> anyhow::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Aura Engine")
         .with_inner_size([1240.0, 800.0])
-        .with_min_inner_size([980.0, 620.0])
+        .with_min_inner_size([900.0, 560.0])
         .with_icon(Arc::new(icon))
         .with_decorations(false)
         .with_transparent(true)
@@ -1998,7 +2488,8 @@ pub fn run(hidden: bool, action: Option<String>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        assigned_display_numbers, pause_flags, PAUSE_BATTERY, PAUSE_FULLSCREEN, PAUSE_OCCLUSION,
+        assigned_display_numbers, pause_flags, step_index, PAUSE_BATTERY, PAUSE_FULLSCREEN,
+        PAUSE_OCCLUSION,
     };
     use crate::config::{Assignment, Config, Scaling};
     use crate::platform::win::{MonitorInfo, RectI};
@@ -2097,6 +2588,16 @@ mod tests {
         assert!(
             assigned_display_numbers(&assignments, &monitors, Path::new("C:/b.jpg")).is_empty()
         );
+    }
+
+    #[test]
+    fn stepping_without_current_uses_last_for_previous() {
+        assert_eq!(step_index(None, 1, 5), 0);
+        assert_eq!(step_index(None, -1, 5), 4);
+        assert_eq!(step_index(Some(0), -1, 5), 4);
+        assert_eq!(step_index(Some(4), 1, 5), 0);
+        assert_eq!(step_index(Some(2), 2, 5), 4);
+        assert_eq!(step_index(None, 1, 0), 0);
     }
 
     #[test]

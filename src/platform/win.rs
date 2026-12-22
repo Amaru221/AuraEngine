@@ -697,6 +697,17 @@ fn set_taskbar_tab(hwnd: HWND, hide: bool) {
     }
 }
 
+/// Whether a saved normal rect is actually reachable on one of the connected
+/// monitors. Rejects the off-screen parking position (`-32000`) so a window
+/// started hidden does not save that spot and reopen invisible from the tray.
+fn rect_has_visible_area(rect: RectI, monitors: &[RectI]) -> bool {
+    rect.width() >= 200
+        && rect.height() >= 150
+        && rect.left > -30000
+        && rect.top > -30000
+        && monitors.iter().any(|monitor| rect.intersects(monitor) > 0)
+}
+
 /// Moves the main window off-screen while keeping it "visible" for winit.
 ///
 /// Hiding it with `ShowWindow(SW_HIDE)` stops eframe from running its update
@@ -712,9 +723,12 @@ pub fn park_window(hwnd: HWND, hidden: bool) {
                 length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                 ..Default::default()
             };
+            let monitor_rects: Vec<RectI> = monitors().iter().map(|m| m.rect).collect();
             let valid = GetWindowPlacement(hwnd, &mut placement).is_ok()
-                && placement.rcNormalPosition.right > placement.rcNormalPosition.left
-                && placement.rcNormalPosition.bottom > placement.rcNormalPosition.top;
+                && rect_has_visible_area(
+                    RectI::from_rect(placement.rcNormalPosition),
+                    &monitor_rects,
+                );
             if valid {
                 if let Ok(mut slot) = PARKED_WINDOW_PLACEMENT.lock() {
                     *slot = Some(placement);
@@ -767,7 +781,7 @@ pub fn park_window(hwnd: HWND, hidden: bool) {
                     .map(|m| m.work)
                     .unwrap_or_else(virtual_screen);
                 let width = 1240.min((monitor.width() - 60).max(900));
-                let height = 800.min((monitor.height() - 60).max(600));
+                let height = 800.min((monitor.height() - 60).max(560));
                 let x = monitor.left + (monitor.width() - width) / 2;
                 let y = monitor.top + (monitor.height() - height) / 2;
                 let _ = SetWindowPos(
@@ -816,6 +830,37 @@ static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// to a window parked far off-screen, which leaves tray/IPC actions queued
 /// forever. `WM_SIZE` makes winit emit `Resized`, and eframe repaints
 /// immediately, no matter where the window is.
+/// Brings the window with `title` to the foreground and gives it keyboard
+/// focus, attaching to the current foreground thread so Windows allows the
+/// activation even when Aura was woken from a global hotkey.
+pub fn force_foreground_by_title(title: &str) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, FindWindowW, GetForegroundWindow, SetForegroundWindow,
+    };
+    let wide = util::to_wide(title);
+    unsafe {
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), util::pcwstr(&wide)) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = BringWindowToTop(hwnd);
+        let foreground = GetForegroundWindow();
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        let current_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(current_thread, foreground_thread, false);
+        }
+    }
+}
+
 pub fn wake_main_window() {
     let raw = MAIN_WINDOW.load(Ordering::SeqCst);
     if raw == 0 {
@@ -1201,5 +1246,19 @@ mod tests {
             super::monitors_occluded_by(&[behind], &monitors, &[]),
             vec![r"\\.\DISPLAY2".to_string()]
         );
+    }
+
+    #[test]
+    fn parking_position_is_not_saved_as_a_visible_placement() {
+        let screens = vec![rect(0, 0, 1920, 1080)];
+        assert!(super::rect_has_visible_area(rect(200, 120, 1440, 920), &screens));
+        // The off-screen parking spot (or any rect outside every monitor) is
+        // rejected so the next "Open from tray" recenters the window.
+        assert!(!super::rect_has_visible_area(
+            rect(-32000, -32000, -30760, -31200),
+            &screens
+        ));
+        assert!(!super::rect_has_visible_area(rect(4000, 120, 5240, 920), &screens));
+        assert!(!super::rect_has_visible_area(rect(200, 120, 200, 920), &screens));
     }
 }

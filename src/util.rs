@@ -4,7 +4,7 @@ use std::io::Write;
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -85,6 +85,102 @@ pub fn ensure_dirs() {
         logs_dir(),
     ] {
         let _ = std::fs::create_dir_all(dir);
+    }
+}
+
+/// Best-effort housekeeping of caches and temporary files at startup:
+/// - bounds the thumbnail cache to the newest `MAX_THUMB_FILES` entries,
+/// - removes orphaned `*-frame.png` temp frames,
+/// - keeps only the three newest `config.corrupt-*.json` backups,
+/// - deletes stale partial downloads (`*.part` / `*.tmp`).
+pub fn cleanup_caches() {
+    const MAX_THUMB_FILES: usize = 4000;
+    const KEEP_CORRUPT_BACKUPS: usize = 3;
+
+    let age_of = |path: &Path| -> Option<Duration> {
+        std::fs::metadata(path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()
+    };
+
+    // Thumbnail cache.
+    let mut thumbs: Vec<(SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(thumbs_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with("-frame.png") {
+                if age_of(&path).is_some_and(|age| age > Duration::from_secs(3600)) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            thumbs.push((modified, path));
+        }
+    }
+    if thumbs.len() > MAX_THUMB_FILES {
+        thumbs.sort_by_key(|(modified, _)| *modified);
+        let excess = thumbs.len() - MAX_THUMB_FILES;
+        for (_, path) in thumbs.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    // Corrupt config backups.
+    let mut backups: Vec<(SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(config_root()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("config.corrupt-") {
+                let modified = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                backups.push((modified, entry.path()));
+            }
+        }
+    }
+    if backups.len() > KEEP_CORRUPT_BACKUPS {
+        backups.sort_by_key(|(modified, _)| *modified);
+        let excess = backups.len() - KEEP_CORRUPT_BACKUPS;
+        for (_, path) in backups.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    // Stale partial downloads.
+    for dir in [
+        online_dir(),
+        data_root().join("updates"),
+        data_root().join("downloads"),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let extension = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default();
+                if (extension.eq_ignore_ascii_case("part")
+                    || extension.eq_ignore_ascii_case("tmp"))
+                    && age_of(&path).is_some_and(|age| age > Duration::from_secs(6 * 3600))
+                {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
 }
 

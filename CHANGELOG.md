@@ -2,6 +2,97 @@
 
 All notable changes to Aura Engine are documented here.
 
+## [1.2.0] - 2026-12-22
+
+### Fixed
+
+- Starting hidden (`--hidden` / `--autostart`) no longer saves the off-screen
+  parking position as the window placement, which could reopen the window
+  invisible from the tray.
+- "Start minimized to tray" is now respected when Windows launches Aura at
+  logon (`--autostart` no longer forces hidden).
+- Changing the scaling mode of a static (image) wallpaper now re-applies it
+  immediately and persists even when the assignment is resolved by monitor
+  identity or the wildcard fallback.
+- "Stop here" restores the captured original static wallpaper of that screen
+  and removes its pending assignment consistently.
+- Missing wallpaper files (unplugged drive, offline network share) keep their
+  assignment instead of being deleted permanently at startup.
+- Failed thumbnails are cached as failed instead of being retried every frame;
+  large local images and remote thumbnails have size/pixel limits, EXIF
+  orientation is applied, and stale caches/partial downloads are cleaned up at
+  startup.
+- Rescans cancel the previous scan and ignore stale results; Ctrl+click card
+  selection, folder filter, sorting and a clickable favorite button were added
+  to the Library.
+- Double-clicking a Library card no longer restarts the wallpaper twice.
+- The About page version/update row no longer expands vertically and pushes
+  the rest of the page down.
+- Explore now uses the same shared rounded media card as the Library (rounded
+  thumbnails, placeholders, fade and badges). Card right-click menus were
+  replaced by visible on-card actions: Apply (with a styled monitor/screen
+  dropdown), favorite heart and trash with a confirmation popover.
+- Remote cards can be favorited before downloading and apply/download directly
+  to the selected screen from the Apply dropdown.
+- Quick switcher (Ctrl+Alt+W): cinematic/dock carousel wrap-around now slides
+  forward seamlessly across the last -> first item (and backward when going
+  back) without rewinding through the whole list or extra repaints. Pressing
+  Enter or clicking a card opens a styled screen chooser modal (screen 1
+  selected by default, arrow/WASD select, Enter or click applies, Esc cancels
+  back to the HUD) instead of applying immediately to every screen.
+- Typography hierarchy refreshed: body uses Segoe UI Semibold (no longer thin),
+  page and section titles use real Segoe UI Bold, and the theme's `.strong()`
+  text color was fixed so bold labels stay readable on dark themes.
+- Window layout: title bar/content share one seamless translucent background
+  without straight panel divisions or outer borders; the sidebar is now a
+  floating rounded card with an inner rounded border, matching the rounded
+  playback bar.
+- Settings > Appearance: optional independent colors for the playback bar
+  (bar background + button surface) with "use app accent/colors" as the default
+  mode, plus automatic WCAG contrast for text/icons.
+- New full-width rounded bottom playback bar with an inverted, opaque scheme
+  (accent-colored bar surface, app primary colors for controls, WCAG-based
+  contrast text): current wallpaper name and live state, centered
+  previous/play-pause/next/stop buttons, a custom high-contrast volume slider
+  + mute, and a screen target selector dropdown ("All screens" or one monitor). Previous/next, pause/resume and stop act on the selected screen
+  (including per-screen manual pause and battery/fullscreen overrides); the old
+  playback/status controls were removed from the sidebar.
+- Quick switcher HUD now explicitly claims foreground/keyboard focus when
+  opened from the global hotkey (winit focus command plus a Win32
+  foreground/thread-attach fallback), so arrows/Enter/click work immediately
+  without first clicking the overlay.
+- Displays page redesigned: instead of stacked per-screen cards, a segmented
+  selector switches the open screen menu (screen 1 selected by default, and the
+  desktop map is clickable too). The selected screen panel keeps its actions
+  and scaling plus a new horizontally scrolling strip of library wallpapers;
+  clicking one applies it to that screen immediately.
+- Resetting the configuration stops playback and restores originals before
+  clearing assignments; the quit watchdog saves config and restores originals
+  before forcing exit.
+- The mpv download verifies the upstream SHA-256 asset when published; the
+  updater rejects non-official asset URLs and no longer offers the installer
+  flow to portable builds; IPC applies reject unsupported file extensions;
+  online downloads show progress, can be cancelled and clean up `.part` files.
+- French strings now include proper accents and the installer/error strings
+  are localized.
+
+### Changed
+
+- UI: minimum window size reduced to 900x560 for 1366x768 @125%; all window
+  edges/corners resize; title-bar buttons have tooltips and focus rings;
+  keyboard shortcuts Ctrl+1..5 (pages), Ctrl+Tab (cycle), Ctrl+F (search);
+  custom cards/nav/HUD expose accessibility labels and keyboard activation.
+- UI: localized text sizes are at least 11 px for body hints; card names and
+  folders are truncated by measured glyph width; light/custom themes no longer
+  mix hard-coded dark placeholders; disabled widgets keep their muted style;
+  content surfaces follow the window opacity; toasts are queued, errors last
+  longer and any toast can be clicked to dismiss.
+- UI: Settings has a section search, saved indicator, show/hide + test buttons
+  for API keys, full-row clickable checkboxes and an explanation for the desktop
+  parent mode; sidebar shows active instances, current wallpaper and quick
+  volume/mute; Online cards show applied badges and cancel in-flight downloads;
+  HUD page dots use a sliding window and only repaint while animating.
+
 ## [1.1.5] - 2026-11-17
 
 ### Changed

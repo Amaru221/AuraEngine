@@ -174,6 +174,39 @@ pub fn download_and_verify(
     download_inner(info, tx).map_err(|err| format!("{err:#}"))
 }
 
+const RELEASE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/Amaru221/AuraEngine/releases/download/";
+
+fn trusted_release_url(url: &str) -> bool {
+    url.starts_with(RELEASE_DOWNLOAD_PREFIX)
+}
+
+/// True when the running executable lives in one of the installer layouts
+/// (Inno Setup `{autopf}` / per-user Programs, or `install.ps1`'s bin dir).
+/// Portable builds must not silently replace themselves with the installer.
+pub fn is_installed_layout() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let exe = exe.to_string_lossy().to_lowercase().replace('/', "\\");
+    if let Ok(program_files) = std::env::var("ProgramFiles") {
+        let pf = program_files.to_lowercase().replace('/', "\\");
+        if !pf.is_empty() && exe.starts_with(&format!("{}\\", pf.trim_end_matches('\\'))) {
+            return true;
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let local = local.to_lowercase().replace('/', "\\");
+        if !local.is_empty()
+            && (exe.contains(&format!("{}\\programs\\", local.trim_end_matches('\\')))
+                || exe.contains(&format!("{}\\aura\\bin\\", local.trim_end_matches('\\'))))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn download_inner(
     info: &UpdateInfo,
     tx: &crossbeam_channel::Sender<UpdateEvent>,
@@ -186,6 +219,9 @@ fn download_inner(
         .setup_sha256_url
         .as_ref()
         .ok_or_else(|| anyhow!("the release has no SHA-256 checksum"))?;
+    if !trusted_release_url(setup_url) || !trusted_release_url(sha_url) {
+        return Err(anyhow!("release asset URL is not from the official repository"));
+    }
 
     let dir = util::data_root().join("updates");
     std::fs::create_dir_all(&dir).context("create updates folder")?;
@@ -295,7 +331,21 @@ fn parse_version(version: &str) -> Option<Vec<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, trusted_release_url};
+
+    #[test]
+    fn only_official_release_asset_urls_are_accepted() {
+        assert!(trusted_release_url(
+            "https://github.com/Amaru221/AuraEngine/releases/download/v1.2.0/aura.exe"
+        ));
+        assert!(!trusted_release_url("https://evil.example/aura.exe"));
+        assert!(!trusted_release_url(
+            "https://github.com.evil.example/Amaru221/AuraEngine/releases/download/v1/aura.exe"
+        ));
+        assert!(!trusted_release_url(
+            "http://github.com/Amaru221/AuraEngine/releases/download/v1/aura.exe"
+        ));
+    }
 
     #[test]
     fn compares_dotted_versions() {
