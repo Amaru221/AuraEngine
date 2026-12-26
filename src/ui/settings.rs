@@ -5,10 +5,10 @@ use egui::{Color32, RichText, Stroke, Vec2};
 
 use crate::app::{AuraApp, Nav};
 use crate::config::{Config, FPS_LIMITS, HudStyle, Lang, ParentMode, ThemePreset, VideoQuality};
-use crate::online::Provider;
-use crate::proxy;
 use crate::hotkeys;
+use crate::online::Provider;
 use crate::platform::win;
+use crate::proxy;
 use crate::theme;
 use crate::ui::section_card;
 
@@ -17,14 +17,14 @@ impl AuraApp {
         ui.horizontal(|ui| {
             ui.label(theme::heading(self.strings.settings_title, 25.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(at) = self.last_saved_at {
-                    if at.elapsed() < std::time::Duration::from_secs(4) {
-                        ui.label(
-                            RichText::new(self.strings.saved)
-                                .size(11.0)
-                                .color(Color32::from_rgb(96, 210, 150)),
-                        );
-                    }
+                if let Some(at) = self.last_saved_at
+                    && at.elapsed() < std::time::Duration::from_secs(4)
+                {
+                    ui.label(
+                        RichText::new(self.strings.saved)
+                            .size(11.0)
+                            .color(Color32::from_rgb(96, 210, 150)),
+                    );
                 }
             });
         });
@@ -113,8 +113,7 @@ impl AuraApp {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(self.strings.no_matching_sections)
-                                .color(theme::muted()),
+                            RichText::new(self.strings.no_matching_sections).color(theme::muted()),
                         );
                     });
                 }
@@ -124,40 +123,42 @@ impl AuraApp {
 
     fn settings_general(&mut self, ui: &mut egui::Ui) {
         section_card(ui, self.strings.settings_general, |ui| {
-            row(ui, self.strings.language, self.strings.language_hint, |ui| {
-                // Visible segmented picker instead of a collapsed combo box:
-                // Spanish, English and French are one click away.
-                ui.horizontal(|ui| {
-                    // The parent row is right-to-left, so add the chips in
-                    // reverse to read "Español | English | Français".
-                    for option in [Lang::Fr, Lang::En, Lang::Es] {
-                        let selected = self.cfg.language == option;
-                        let text = RichText::new(option.native_name())
-                            .size(12.0)
-                            .color(if selected {
-                                theme::contrast_on(self.accent)
-                            } else {
-                                theme::muted()
-                            });
-                        let button = egui::Button::new(text)
-                            .fill(if selected {
-                                self.accent
-                            } else {
-                                theme::card()
-                            })
-                            .stroke(if selected {
-                                Stroke::NONE
-                            } else {
-                                Stroke::new(1.0_f32, theme::border())
-                            })
-                            .corner_radius(9)
-                            .min_size(Vec2::new(0.0, 28.0));
-                        if ui.add(button).clicked() && !selected {
-                            self.set_language(option);
+            row(
+                ui,
+                self.strings.language,
+                self.strings.language_hint,
+                |ui| {
+                    // Visible segmented picker instead of a collapsed combo box:
+                    // Spanish, English and French are one click away.
+                    ui.horizontal(|ui| {
+                        // The parent row is right-to-left, so add the chips in
+                        // reverse to read "Español | English | Français".
+                        for option in [Lang::Fr, Lang::En, Lang::Es] {
+                            let selected = self.cfg.language == option;
+                            let text =
+                                RichText::new(option.native_name())
+                                    .size(12.0)
+                                    .color(if selected {
+                                        theme::contrast_on(self.accent)
+                                    } else {
+                                        theme::muted()
+                                    });
+                            let button = egui::Button::new(text)
+                                .fill(if selected { self.accent } else { theme::card() })
+                                .stroke(if selected {
+                                    Stroke::NONE
+                                } else {
+                                    Stroke::new(1.0_f32, theme::border())
+                                })
+                                .corner_radius(9)
+                                .min_size(Vec2::new(0.0, 28.0));
+                            if ui.add(button).clicked() && !selected {
+                                self.set_language(option);
+                            }
                         }
-                    }
-                });
-            });
+                    });
+                },
+            );
 
             let mut start = self.cfg.start_with_windows;
             if row_checkbox(ui, self.strings.start_with_windows, "", &mut start) {
@@ -320,8 +321,11 @@ impl AuraApp {
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
                         let center = rect.center();
-                        ui.painter()
-                            .circle_filled(center, if selected { 9.0 } else { 7.0 }, preset);
+                        ui.painter().circle_filled(
+                            center,
+                            if selected { 9.0 } else { 7.0 },
+                            preset,
+                        );
                         if selected {
                             ui.painter().circle_stroke(
                                 center,
@@ -340,12 +344,7 @@ impl AuraApp {
             );
 
             let mut accent = self.cfg.accent_from_wallpaper;
-            if row_checkbox(
-                ui,
-                self.strings.accent_from_wallpaper,
-                "",
-                &mut accent,
-            ) {
+            if row_checkbox(ui, self.strings.accent_from_wallpaper, "", &mut accent) {
                 self.cfg.accent_from_wallpaper = accent;
                 if accent {
                     self.update_accent_from_last();
@@ -408,12 +407,9 @@ impl AuraApp {
                         self.mark_dirty();
                     }
                     ui.label(
-                        RichText::new(format!(
-                            "#{:02X}{:02X}{:02X}",
-                            rgb[0], rgb[1], rgb[2]
-                        ))
-                        .size(11.0)
-                        .color(theme::muted()),
+                        RichText::new(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))
+                            .size(11.0)
+                            .color(theme::muted()),
                     );
                 });
                 let button_rgb = {
@@ -427,12 +423,9 @@ impl AuraApp {
                         self.mark_dirty();
                     }
                     ui.label(
-                        RichText::new(format!(
-                            "#{:02X}{:02X}{:02X}",
-                            rgb[0], rgb[1], rgb[2]
-                        ))
-                        .size(11.0)
-                        .color(theme::muted()),
+                        RichText::new(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))
+                            .size(11.0)
+                            .color(theme::muted()),
                     );
                 });
             }
@@ -462,10 +455,8 @@ impl AuraApp {
                 }
             });
 
-            let (rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), 26.0),
-                egui::Sense::hover(),
-            );
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 8, self.accent);
             ui.painter().text(
                 rect.center(),
@@ -517,26 +508,31 @@ impl AuraApp {
                 self.mark_dirty();
             }
 
-            row(ui, self.strings.fps_limit, self.strings.fps_limit_hint, |ui| {
-                let mut fps = self.cfg.fps_limit;
-                egui::ComboBox::from_id_salt("fps_limit")
-                    .selected_text(fps_name(self.strings, fps))
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for option in FPS_LIMITS {
-                            ui.selectable_value(
-                                &mut fps,
-                                option,
-                                fps_name(self.strings, option),
-                            );
-                        }
-                    });
-                if fps != self.cfg.fps_limit {
-                    self.cfg.fps_limit = fps;
-                    self.engine.set_fps_limit(fps);
-                    self.mark_dirty();
-                }
-            });
+            row(
+                ui,
+                self.strings.fps_limit,
+                self.strings.fps_limit_hint,
+                |ui| {
+                    let mut fps = self.cfg.fps_limit;
+                    egui::ComboBox::from_id_salt("fps_limit")
+                        .selected_text(fps_name(self.strings, fps))
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for option in FPS_LIMITS {
+                                ui.selectable_value(
+                                    &mut fps,
+                                    option,
+                                    fps_name(self.strings, option),
+                                );
+                            }
+                        });
+                    if fps != self.cfg.fps_limit {
+                        self.cfg.fps_limit = fps;
+                        self.engine.set_fps_limit(fps);
+                        self.mark_dirty();
+                    }
+                },
+            );
 
             row(
                 ui,
@@ -564,33 +560,42 @@ impl AuraApp {
                 },
             );
 
-            row(ui, self.strings.parent_mode, self.strings.parent_hint, |ui| {
-                let mut mode = self.cfg.parent_mode;
-                egui::ComboBox::from_id_salt("parent_mode")
-                    .selected_text(match mode {
-                        ParentMode::Auto => self.strings.parent_auto,
-                        ParentMode::WorkerW => self.strings.parent_workerw,
-                        ParentMode::Progman => self.strings.parent_progman,
-                    })
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut mode, ParentMode::Auto, self.strings.parent_auto);
-                        ui.selectable_value(
-                            &mut mode,
-                            ParentMode::WorkerW,
-                            self.strings.parent_workerw,
-                        );
-                        ui.selectable_value(
-                            &mut mode,
-                            ParentMode::Progman,
-                            self.strings.parent_progman,
-                        );
-                    });
-                if mode != self.cfg.parent_mode {
-                    self.cfg.parent_mode = mode;
-                    self.mark_dirty();
-                }
-            });
+            row(
+                ui,
+                self.strings.parent_mode,
+                self.strings.parent_hint,
+                |ui| {
+                    let mut mode = self.cfg.parent_mode;
+                    egui::ComboBox::from_id_salt("parent_mode")
+                        .selected_text(match mode {
+                            ParentMode::Auto => self.strings.parent_auto,
+                            ParentMode::WorkerW => self.strings.parent_workerw,
+                            ParentMode::Progman => self.strings.parent_progman,
+                        })
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut mode,
+                                ParentMode::Auto,
+                                self.strings.parent_auto,
+                            );
+                            ui.selectable_value(
+                                &mut mode,
+                                ParentMode::WorkerW,
+                                self.strings.parent_workerw,
+                            );
+                            ui.selectable_value(
+                                &mut mode,
+                                ParentMode::Progman,
+                                self.strings.parent_progman,
+                            );
+                        });
+                    if mode != self.cfg.parent_mode {
+                        self.cfg.parent_mode = mode;
+                        self.mark_dirty();
+                    }
+                },
+            );
             ui.label(
                 RichText::new(self.strings.parent_explain)
                     .size(11.0)
@@ -652,9 +657,7 @@ impl AuraApp {
                             .corner_radius(6)
                             .inner_margin(egui::Margin::symmetric(8, 3))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(text).size(11.0).color(theme::text()),
-                                );
+                                ui.label(RichText::new(text).size(11.0).color(theme::text()));
                             });
                     } else if self.ffmpeg_detecting() {
                         ui.label(
@@ -693,15 +696,14 @@ impl AuraApp {
                 {
                     self.start_ffmpeg_install();
                 }
-                if ui.button(self.strings.proxy_choose_ffmpeg).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
+                if ui.button(self.strings.proxy_choose_ffmpeg).clicked()
+                    && let Some(path) = rfd::FileDialog::new()
                         .add_filter("ffmpeg", &["exe"])
                         .pick_file()
-                    {
-                        self.cfg.ffmpeg_path = Some(path);
-                        self.refresh_ffmpeg();
-                        self.mark_dirty();
-                    }
+                {
+                    self.cfg.ffmpeg_path = Some(path);
+                    self.refresh_ffmpeg();
+                    self.mark_dirty();
                 }
                 if self.ffmpeg_installing {
                     ui.add(
@@ -735,8 +737,7 @@ impl AuraApp {
                 }
             });
             if let Some(batch) = self.proxy_batch.clone() {
-                let active_fraction =
-                    self.proxy_active.as_ref().map(|(_, f)| *f).unwrap_or(0.0);
+                let active_fraction = self.proxy_active.as_ref().map(|(_, f)| *f).unwrap_or(0.0);
                 let fraction = ((batch.processed as f32 + active_fraction)
                     / batch.total.max(1) as f32)
                     .clamp(0.0, 1.0);
@@ -756,9 +757,7 @@ impl AuraApp {
                 } else {
                     format!(
                         "{} {}/{}",
-                        self.strings.proxy_processing,
-                        batch.processed,
-                        batch.total
+                        self.strings.proxy_processing, batch.processed, batch.total
                     )
                 };
                 ui.add_space(4.0);
@@ -867,13 +866,13 @@ impl AuraApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button(self.strings.add_folder).clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        self.cfg.add_library_dir(folder);
-                        self.mark_dirty();
-                        self.rescan();
-                        self.info(self.strings.toast_folder_added);
-                    }
+                if ui.button(self.strings.add_folder).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.cfg.add_library_dir(folder);
+                    self.mark_dirty();
+                    self.rescan();
+                    self.info(self.strings.toast_folder_added);
                 }
                 if ui.button(self.strings.rescan).clicked() {
                     self.rescan();
@@ -921,31 +920,28 @@ impl AuraApp {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "mpv.exe".into());
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(path).size(11.5).color(theme::text()),
-                    )
-                    .truncate(),
+                    egui::Label::new(RichText::new(path).size(11.5).color(theme::text()))
+                        .truncate(),
                 );
             });
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(self.strings.browse).clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
+                if ui.button(self.strings.browse).clicked()
+                    && let Some(path) = rfd::FileDialog::new()
                         .add_filter("mpv", &["exe"])
                         .pick_file()
-                    {
-                        self.cfg.mpv_path = Some(path);
-                        self.engine.refresh_mpv(self.cfg.mpv_path.clone());
-                        self.mpv_version = self
-                            .engine
-                            .mpv_path()
-                            .and_then(crate::engine::mpv::version);
-                        self.mark_dirty();
-                    }
+                {
+                    self.cfg.mpv_path = Some(path);
+                    self.engine.refresh_mpv(self.cfg.mpv_path.clone());
+                    self.mpv_version = self.engine.mpv_path().and_then(crate::engine::mpv::version);
+                    self.mark_dirty();
                 }
                 if ui
-                    .add_enabled(!self.installing, egui::Button::new(self.strings.download_mpv))
+                    .add_enabled(
+                        !self.installing,
+                        egui::Button::new(self.strings.download_mpv),
+                    )
                     .clicked()
                 {
                     self.start_mpv_install();
@@ -968,11 +964,7 @@ impl AuraApp {
 
             if let Some(version) = &self.mpv_version {
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(version)
-                        .size(11.0)
-                        .color(theme::muted()),
-                );
+                ui.label(RichText::new(version).size(11.0).color(theme::muted()));
             }
         });
     }
@@ -1168,10 +1160,7 @@ impl AuraApp {
         self.favorites = self.cfg.favorites.iter().cloned().collect();
         self.invalidate_filter();
         self.engine.refresh_mpv(self.cfg.mpv_path.clone());
-        self.mpv_version = self
-            .engine
-            .mpv_path()
-            .and_then(crate::engine::mpv::version);
+        self.mpv_version = self.engine.mpv_path().and_then(crate::engine::mpv::version);
         let _ = win::set_autostart(self.cfg.start_with_windows);
         self.accent = theme::DEFAULT_ACCENT;
         self.applied_accent = theme::DEFAULT_ACCENT;
@@ -1188,12 +1177,7 @@ impl AuraApp {
     }
 }
 
-fn row(
-    ui: &mut egui::Ui,
-    title: &str,
-    subtitle: &str,
-    control: impl FnOnce(&mut egui::Ui),
-) {
+fn row(ui: &mut egui::Ui, title: &str, subtitle: &str, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new(title).size(12.5).color(theme::text()));
@@ -1209,12 +1193,7 @@ fn row(
 }
 
 /// Checkbox row whose whole width is clickable and exposed to accessibility.
-fn row_checkbox(
-    ui: &mut egui::Ui,
-    title: &str,
-    subtitle: &str,
-    value: &mut bool,
-) -> bool {
+fn row_checkbox(ui: &mut egui::Ui, title: &str, subtitle: &str, value: &mut bool) -> bool {
     let height = if subtitle.is_empty() { 30.0 } else { 44.0 };
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), height),
@@ -1289,9 +1268,7 @@ fn row_checkbox(
     }
     let activated = response.clicked()
         || (response.has_focus()
-            && ui.input(|i| {
-                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
-            }));
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)));
     response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.add_space(4.0);
     if activated {

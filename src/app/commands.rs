@@ -9,10 +9,9 @@ use crate::online::{MotionBgsCategory, Provider};
 use crate::platform::{ipc, static_wallpaper};
 use crate::tray::{self, TrayAction};
 
-use super::{AuraApp, Filter, Nav, HUD_PAGE_SIZE};
+use super::{AuraApp, Filter, HUD_PAGE_SIZE, Nav};
 
 impl AuraApp {
-
     // -----------------------------------------------------------------------
     // Commands (IPC / tray / hotkeys)
     // -----------------------------------------------------------------------

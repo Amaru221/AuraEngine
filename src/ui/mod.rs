@@ -142,8 +142,7 @@ pub(super) fn menu_row(
 ) -> bool {
     let accent = ui.visuals().hyperlink_color;
     let width = ui.available_width();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
     });
@@ -274,13 +273,7 @@ fn card_overlays(app: &mut AuraApp, ctx: &egui::Context) {
                                 .assignment_for_monitor(&monitor)
                                 .is_some_and(|assignment| assignment.path == menu.path);
                             let label = app.monitor_menu_label(&monitor);
-                            if menu_row(
-                                ui,
-                                theme::ICON_MONITOR,
-                                &label,
-                                selected,
-                                false,
-                            ) {
+                            if menu_row(ui, theme::ICON_MONITOR, &label, selected, false) {
                                 chosen = Some(Some(monitor.key.clone()));
                             }
                         }
@@ -289,9 +282,8 @@ fn card_overlays(app: &mut AuraApp, ctx: &egui::Context) {
 
         let area_rect = area.response.rect;
         let pointer = ctx.input(|i| i.pointer.interact_pos());
-        let clicked_inside = pointer.is_some_and(|p| {
-            area_rect.contains(p) || menu.anchor.expand(4.0).contains(p)
-        });
+        let clicked_inside =
+            pointer.is_some_and(|p| area_rect.contains(p) || menu.anchor.expand(4.0).contains(p));
         let outside_click = ctx.input(|i| i.pointer.any_click()) && !clicked_inside;
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(target) = chosen {
@@ -367,12 +359,9 @@ fn card_overlays(app: &mut AuraApp, ctx: &egui::Context) {
                                         .color(theme::text()),
                                 );
                                 ui.label(
-                                    RichText::new(crate::ui::library::truncate(
-                                        &confirm.name,
-                                        32,
-                                    ))
-                                    .size(11.0)
-                                    .color(theme::muted()),
+                                    RichText::new(crate::ui::library::truncate(&confirm.name, 32))
+                                        .size(11.0)
+                                        .color(theme::muted()),
                                 );
                             });
                         });
@@ -399,9 +388,8 @@ fn card_overlays(app: &mut AuraApp, ctx: &egui::Context) {
 
         let area_rect = area.response.rect;
         let pointer = ctx.input(|i| i.pointer.interact_pos());
-        let clicked_inside = pointer.is_some_and(|p| {
-            area_rect.contains(p) || confirm.anchor.expand(4.0).contains(p)
-        });
+        let clicked_inside = pointer
+            .is_some_and(|p| area_rect.contains(p) || confirm.anchor.expand(4.0).contains(p));
         let outside_click = ctx.input(|i| i.pointer.any_click()) && !clicked_inside;
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if confirm_delete {
@@ -412,7 +400,6 @@ fn card_overlays(app: &mut AuraApp, ctx: &egui::Context) {
         }
     }
 }
-
 
 fn title_bar(app: &mut AuraApp, ctx: &egui::Context) {
     let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
@@ -515,9 +502,7 @@ fn window_button(
         egui::Id::new(("aura-window-button", id)),
         Sense::click(),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let hovered = response.hovered();
     let fill = if hovered {
         if danger {
@@ -551,7 +536,9 @@ fn window_button(
         FontId::new(11.0, egui::FontFamily::Name("icons".into())),
         color,
     );
-    let response = response.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if activated(ui, &response) {
         action();
     }
@@ -563,8 +550,7 @@ fn resize_grip(ctx: &egui::Context) {
         .order(egui::Order::Foreground)
         .fixed_pos(screen.right_bottom() - Vec2::splat(20.0))
         .show(ctx, |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::splat(18.0), Sense::drag());
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::drag());
             if response.drag_started() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
                     egui::ResizeDirection::SouthEast,
@@ -600,25 +586,37 @@ fn resize_edges(ctx: &egui::Context) {
     let edges: [(&'static str, egui::Rect, ResizeDirection, CursorIcon); 8] = [
         (
             "w",
-            egui::Rect::from_min_max(egui::pos2(s.left(), s.top() + C), egui::pos2(s.left() + T, s.bottom() - C)),
+            egui::Rect::from_min_max(
+                egui::pos2(s.left(), s.top() + C),
+                egui::pos2(s.left() + T, s.bottom() - C),
+            ),
             ResizeDirection::West,
             CursorIcon::ResizeWest,
         ),
         (
             "e",
-            egui::Rect::from_min_max(egui::pos2(s.right() - T, s.top() + C), egui::pos2(s.right(), s.bottom() - C)),
+            egui::Rect::from_min_max(
+                egui::pos2(s.right() - T, s.top() + C),
+                egui::pos2(s.right(), s.bottom() - C),
+            ),
             ResizeDirection::East,
             CursorIcon::ResizeEast,
         ),
         (
             "s",
-            egui::Rect::from_min_max(egui::pos2(s.left() + C, s.bottom() - T), egui::pos2(s.right() - C, s.bottom())),
+            egui::Rect::from_min_max(
+                egui::pos2(s.left() + C, s.bottom() - T),
+                egui::pos2(s.right() - C, s.bottom()),
+            ),
             ResizeDirection::South,
             CursorIcon::ResizeSouth,
         ),
         (
             "n",
-            egui::Rect::from_min_max(egui::pos2(s.left() + C, s.top()), egui::pos2(s.right() - C, s.top() + T)),
+            egui::Rect::from_min_max(
+                egui::pos2(s.left() + C, s.top()),
+                egui::pos2(s.right() - C, s.top() + T),
+            ),
             ResizeDirection::North,
             CursorIcon::ResizeNorth,
         ),
@@ -666,11 +664,8 @@ fn sidebar(app: &mut AuraApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
         let center = rect.center();
-        ui.painter().circle_filled(
-            center,
-            19.0,
-            app.accent.gamma_multiply(0.9),
-        );
+        ui.painter()
+            .circle_filled(center, 19.0, app.accent.gamma_multiply(0.9));
         ui.painter()
             .circle_filled(center, 14.0, theme::palette().bg);
         let icon_pos = center + Vec2::new(1.0, 0.0);
@@ -694,10 +689,34 @@ fn sidebar(app: &mut AuraApp, ui: &mut egui::Ui) {
 
     ui.add_space(26.0);
 
-    nav_item(app, ui, Nav::Library, theme::ICON_PICTURES, app.strings.nav_library);
-    nav_item(app, ui, Nav::Explore, theme::ICON_GLOBE, app.strings.nav_explore);
-    nav_item(app, ui, Nav::Monitors, theme::ICON_MONITOR, app.strings.nav_monitors);
-    nav_item(app, ui, Nav::Settings, theme::ICON_SETTINGS, app.strings.nav_settings);
+    nav_item(
+        app,
+        ui,
+        Nav::Library,
+        theme::ICON_PICTURES,
+        app.strings.nav_library,
+    );
+    nav_item(
+        app,
+        ui,
+        Nav::Explore,
+        theme::ICON_GLOBE,
+        app.strings.nav_explore,
+    );
+    nav_item(
+        app,
+        ui,
+        Nav::Monitors,
+        theme::ICON_MONITOR,
+        app.strings.nav_monitors,
+    );
+    nav_item(
+        app,
+        ui,
+        Nav::Settings,
+        theme::ICON_SETTINGS,
+        app.strings.nav_settings,
+    );
     nav_item(app, ui, Nav::About, theme::ICON_INFO, app.strings.nav_about);
 
     ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -709,7 +728,6 @@ fn sidebar(app: &mut AuraApp, ui: &mut egui::Ui) {
         );
     });
 }
-
 
 fn nav_item(app: &mut AuraApp, ui: &mut egui::Ui, nav: Nav, icon: &str, label: &str) {
     let width = ui.available_width();
@@ -738,7 +756,11 @@ fn nav_item(app: &mut AuraApp, ui: &mut egui::Ui, nav: Nav, icon: &str, label: &
             egui::StrokeKind::Inside,
         );
     }
-    let color = if selected { theme::text() } else { theme::muted() };
+    let color = if selected {
+        theme::text()
+    } else {
+        theme::muted()
+    };
     let icon_color = if selected { app.accent } else { theme::muted() };
     ui.painter().text(
         rect.left_center() + Vec2::new(16.0, 0.0),
@@ -822,19 +844,16 @@ fn mpv_banner(app: &mut AuraApp, ui: &mut egui::Ui) {
                     } else if primary_button(ui, app.strings.download_mpv).clicked() {
                         app.start_mpv_install();
                     }
-                    if ui.button(app.strings.browse).clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
+                    if ui.button(app.strings.browse).clicked()
+                        && let Some(path) = rfd::FileDialog::new()
                             .add_filter("mpv", &["exe"])
                             .pick_file()
-                        {
-                            app.cfg.mpv_path = Some(path);
-                            app.engine.refresh_mpv(app.cfg.mpv_path.clone());
-                            app.mpv_version = app
-                                .engine
-                                .mpv_path()
-                                .and_then(crate::engine::mpv::version);
-                            app.mark_dirty();
-                        }
+                    {
+                        app.cfg.mpv_path = Some(path);
+                        app.engine.refresh_mpv(app.cfg.mpv_path.clone());
+                        app.mpv_version =
+                            app.engine.mpv_path().and_then(crate::engine::mpv::version);
+                        app.mark_dirty();
                     }
                 });
             });
@@ -869,8 +888,7 @@ fn toast(app: &mut AuraApp, ctx: &egui::Context) {
                 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                         ui.painter().circle_filled(rect.center(), 4.0, color);
                         ui.label(RichText::new(&text).size(13.0).color(theme::text()));
                         ui.label(

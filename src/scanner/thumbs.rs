@@ -51,10 +51,17 @@ const MAX_REMOTE_THUMB_BYTES: u64 = 16 * 1024 * 1024;
 fn decode_image_file(path: &Path) -> Option<image::DynamicImage> {
     let metadata = std::fs::metadata(path).ok()?;
     if metadata.len() > MAX_LOCAL_IMAGE_BYTES {
-        log::warn!("thumbnail: {} is too large ({} bytes)", path.display(), metadata.len());
+        log::warn!(
+            "thumbnail: {} is too large ({} bytes)",
+            path.display(),
+            metadata.len()
+        );
         return None;
     }
-    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
     if width as u64 * height as u64 > MAX_IMAGE_PIXELS {
@@ -120,17 +127,12 @@ fn cache_path(key: &str) -> PathBuf {
     util::thumbs_dir().join(format!("{key}.jpg"))
 }
 
-fn generate_local(
-    key: &str,
-    path: &Path,
-    kind: MediaKind,
-    mpv: Option<&Path>,
-) -> ThumbResult {
+fn generate_local(key: &str, path: &Path, kind: MediaKind, mpv: Option<&Path>) -> ThumbResult {
     let cached = cache_path(key);
-    if cached.is_file() {
-        if let Ok(image) = image::open(&cached) {
-            return ok(key, image);
-        }
+    if cached.is_file()
+        && let Ok(image) = image::open(&cached)
+    {
+        return ok(key, image);
     }
 
     let _ = std::fs::create_dir_all(util::thumbs_dir());
@@ -173,10 +175,10 @@ fn generate_local(
 
 fn generate_remote(key: &str, url: &str) -> ThumbResult {
     let cached = cache_path(key);
-    if cached.is_file() {
-        if let Ok(image) = image::open(&cached) {
-            return ok(key, image);
-        }
+    if cached.is_file()
+        && let Ok(image) = image::open(&cached)
+    {
+        return ok(key, image);
     }
     let _ = std::fs::create_dir_all(util::thumbs_dir());
 
@@ -246,11 +248,11 @@ fn ok(key: &str, image: image::DynamicImage) -> ThumbResult {
 // ---------------------------------------------------------------------------
 
 fn shell_thumbnail(path: &Path) -> Option<image::DynamicImage> {
-    use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
     };
+    use windows::core::HSTRING;
 
     unsafe {
         let factory: IShellItemImageFactory =
@@ -270,9 +272,7 @@ fn shell_thumbnail(path: &Path) -> Option<image::DynamicImage> {
     }
 }
 
-fn hbitmap_to_rgba(
-    bitmap: windows::Win32::Graphics::Gdi::HBITMAP,
-) -> Option<RawImage> {
+fn hbitmap_to_rgba(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<RawImage> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
@@ -292,14 +292,16 @@ fn hbitmap_to_rgba(
         let width = bmp.bmWidth as usize;
         let height = bmp.bmHeight as usize;
 
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: bmp.bmWidth,
-            biHeight: -bmp.bmHeight,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bmp.bmWidth,
+                biHeight: -bmp.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
 
@@ -319,7 +321,7 @@ fn hbitmap_to_rgba(
             return None;
         }
 
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
             if pixel[3] == 0 {
                 pixel[3] = 255;

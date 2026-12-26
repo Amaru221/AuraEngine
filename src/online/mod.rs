@@ -1,4 +1,4 @@
-﻿//! Online wallpaper catalogs and downloads.
+//! Online wallpaper catalogs and downloads.
 
 mod motionbgs;
 
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::config::MediaKind;
@@ -74,7 +74,7 @@ impl RemoteItem {
         format!(
             "{}-{}.{}",
             util::sanitize_filename(&self.title),
-            &self.id.chars().take(24).collect::<String>(),
+            self.id.chars().take(24).collect::<String>(),
             ext
         )
     }
@@ -85,8 +85,13 @@ impl RemoteItem {
 #[derive(Clone, Debug)]
 pub enum SearchError {
     /// The provider (currently MotionBGS) refused the connection at the edge.
-    Blocked { status: u16, detail: String },
-    RateLimited { retry_after: Option<u64> },
+    Blocked {
+        status: u16,
+        detail: String,
+    },
+    RateLimited {
+        retry_after: Option<u64>,
+    },
     Offline(String),
     Empty(String),
     Other(String),
@@ -168,9 +173,7 @@ pub fn search(
     force: bool,
 ) -> std::result::Result<Vec<RemoteItem>, SearchError> {
     match provider {
-        Provider::Wallhaven => {
-            wallhaven(query, page, api_key).map_err(SearchError::from)
-        }
+        Provider::Wallhaven => wallhaven(query, page, api_key).map_err(SearchError::from),
         Provider::Bing => bing().map_err(SearchError::from),
         Provider::MotionBgs => motionbgs::search(query, page, category, force),
         Provider::Pexels => pexels(query, page, api_key).map_err(SearchError::from),
@@ -179,11 +182,7 @@ pub fn search(
 
 /// Browser URL for the current MotionBGS search/category, used by the
 /// "Open in browser" action when the app connection is blocked.
-pub fn motionbgs_page_url(
-    query: &str,
-    page: u32,
-    category: MotionBgsCategory,
-) -> String {
+pub fn motionbgs_page_url(query: &str, page: u32, category: MotionBgsCategory) -> String {
     motionbgs::build_url(query, page, category)
 }
 
@@ -412,7 +411,11 @@ pub fn download_cancellable(
     use std::sync::atomic::Ordering;
     std::fs::create_dir_all(dest_dir).ok();
     let target = dest_dir.join(item.local_filename());
-    if target.is_file() && std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false) {
+    if target.is_file()
+        && std::fs::metadata(&target)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
         return Ok(target);
     }
 
@@ -482,7 +485,9 @@ pub fn download_thumb(item: &RemoteItem, key: &str) -> Option<PathBuf> {
         .ok()?;
     let image = image::load_from_memory(&bytes).ok()?;
     let thumb = image.thumbnail(480, 270);
-    thumb.save_with_format(&path, image::ImageFormat::Jpeg).ok()?;
+    thumb
+        .save_with_format(&path, image::ImageFormat::Jpeg)
+        .ok()?;
     Some(path)
 }
 
@@ -515,4 +520,3 @@ mod tests {
         assert_eq!(item.local_filename(), "My Wallpaper-abc123.webm");
     }
 }
-

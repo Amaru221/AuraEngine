@@ -1,48 +1,48 @@
-﻿//! Windows-specific helpers: monitors, power, fullscreen detection, registry.
+//! Windows-specific helpers: monitors, power, fullscreen detection, registry.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use anyhow::{Context, Result};
-use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, SetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT,
-    RECT, TRUE, WPARAM,
+    ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT,
+    SetLastError, TRUE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
-    DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+    DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, DISPLAY_DEVICEW,
-    HDC, HMONITOR, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromPoint,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForMonitor, SetProcessDpiAwarenessContext, MDT_EFFECTIVE_DPI,
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Shell::{
-    ITaskbarList, SHQueryUserNotificationState, SetCurrentProcessExplicitAppUserModelID,
-    TaskbarList, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN,
+    ITaskbarList, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState, SetCurrentProcessExplicitAppUserModelID, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumWindows, GetClassLongPtrW, GetClassNameW, GetClientRect,
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW,
-    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsZoomed,
-    FlashWindowEx, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendMessageW, SetClassLongPtrW,
-    SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, FLASHWINFO, FLASHW_ALL,
-    WINDOWPLACEMENT,
-    GCLP_HBRBACKGROUND, GCLP_WNDPROC, GWLP_WNDPROC, GWL_EXSTYLE, HWND_BROADCAST, HWND_TOP,
-    SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_NCACTIVATE, WM_NCPAINT, WM_QUERYENDSESSION, WM_ENDSESSION,
-    WM_SETTINGCHANGE, WM_SIZE, WS_EX_TOOLWINDOW, EDD_GET_DEVICE_INTERFACE_NAME,
+    CallWindowProcW, DefWindowProcW, EDD_GET_DEVICE_INTERFACE_NAME, EnumWindows, FLASHW_ALL,
+    FLASHWINFO, FlashWindowEx, GCLP_HBRBACKGROUND, GCLP_WNDPROC, GWL_EXSTYLE, GWLP_WNDPROC,
+    GetClassLongPtrW, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+    HWND_BROADCAST, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SIZE_MAXIMIZED,
+    SIZE_MINIMIZED, SIZE_RESTORED, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW,
+    SetClassLongPtrW, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
+    WINDOWPLACEMENT, WM_ENDSESSION, WM_NCACTIVATE, WM_NCPAINT, WM_QUERYENDSESSION,
+    WM_SETTINGCHANGE, WM_SIZE, WS_EX_TOOLWINDOW,
 };
+use windows::core::{BOOL, PCWSTR, w};
 
 use crate::util;
 
@@ -114,8 +114,10 @@ pub fn normalize_monitor_identity(raw: &str) -> Option<String> {
 /// Stable identity of the panel behind an adapter device name
 /// (`\\.\DISPLAY6`). Empty when Windows cannot resolve the monitor device.
 fn monitor_identity(device: &[u16]) -> String {
-    let mut info = DISPLAY_DEVICEW::default();
-    info.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+    let mut info = DISPLAY_DEVICEW {
+        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
     let ok = unsafe {
         EnumDisplayDevicesW(
             PCWSTR(device.as_ptr()),
@@ -165,8 +167,7 @@ impl MonitorInfo {
     }
 }
 
-static PRIMARY_INSTANCE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static PRIMARY_INSTANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True when this process created the single-instance mutex. A second launch
 /// can skip the pipe probe entirely and forward its command immediately.
@@ -220,8 +221,10 @@ unsafe extern "system" fn monitor_enum_proc(
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     if unsafe { GetMonitorInfoW(monitor, &mut info as *mut _ as *mut _) }.as_bool() {
         let key = util::from_wide_buf(&info.szDevice);
-        let mut device = DISPLAY_DEVICEW::default();
-        device.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
         let friendly = if unsafe {
             EnumDisplayDevicesW(
                 PCWSTR(info.szDevice.as_ptr()),
@@ -312,12 +315,8 @@ pub fn cursor_position() -> (i32, i32) {
 pub fn monitor_at_point(x: i32, y: i32) -> Option<MonitorInfo> {
     let _ = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
     let all = monitors();
-    for m in all {
-        if m.rect.left <= x && x <= m.rect.right && m.rect.top <= y && y <= m.rect.bottom {
-            return Some(m);
-        }
-    }
-    None
+    all.into_iter()
+        .find(|m| m.rect.left <= x && x <= m.rect.right && m.rect.top <= y && y <= m.rect.bottom)
 }
 
 pub fn monitor_for_cursor() -> Option<MonitorInfo> {
@@ -555,8 +554,8 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[allow(dead_code)]
 pub fn apps_use_light_theme() -> bool {
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
         .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
@@ -567,8 +566,8 @@ pub fn apps_use_light_theme() -> bool {
 /// Rewrites the legacy DWM accent registry values. Windows may partially ignore
 /// these on recent builds, so this is opt-in and best-effort.
 pub fn apply_windows_accent(r: u8, g: u8, b: u8) -> Result<()> {
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
 
     let abgr = 0xFF00_0000u32 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
     let colorization = 0xC400_0000u32 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
@@ -606,8 +605,8 @@ const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE: &str = "AuraEngine";
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (run, _) = hkcu.create_subkey(AUTOSTART_KEY)?;
@@ -622,8 +621,8 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
 }
 
 pub fn autostart_enabled() -> bool {
-    use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(AUTOSTART_KEY)
         .and_then(|k| k.get_value::<String, _>(AUTOSTART_VALUE))
@@ -712,17 +711,11 @@ pub fn park_window(hwnd: HWND, hidden: bool) {
                     RectI::from_rect(placement.rcNormalPosition),
                     &monitor_rects,
                 );
-            if valid {
-                if let Ok(mut slot) = PARKED_WINDOW_PLACEMENT.lock() {
-                    *slot = Some(placement);
-                }
+            if valid && let Ok(mut slot) = PARKED_WINDOW_PLACEMENT.lock() {
+                *slot = Some(placement);
             }
 
-            let _ = SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                ex_style | WS_EX_TOOLWINDOW.0 as isize,
-            );
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_TOOLWINDOW.0 as isize);
             set_taskbar_tab(hwnd, true);
             let _ = SetWindowPos(
                 hwnd,
@@ -734,11 +727,7 @@ pub fn park_window(hwnd: HWND, hidden: bool) {
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
             );
         } else {
-            let _ = SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                ex_style & !(WS_EX_TOOLWINDOW.0 as isize),
-            );
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !(WS_EX_TOOLWINDOW.0 as isize));
             set_taskbar_tab(hwnd, false);
             let saved = PARKED_WINDOW_PLACEMENT
                 .lock()
@@ -961,11 +950,8 @@ fn install_borderless_proc(hwnd: HWND) {
 
     unsafe {
         SetLastError(ERROR_SUCCESS);
-        let previous = SetWindowLongPtrW(
-            hwnd,
-            GWLP_WNDPROC,
-            aura_window_proc as *const () as isize,
-        );
+        let previous =
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, aura_window_proc as *const () as isize);
         if GetLastError() != ERROR_SUCCESS {
             log::warn!(
                 "could not subclass the main window procedure: {:?}",
@@ -1020,7 +1006,8 @@ pub fn prepare_window(hwnd: HWND) {
         let dark_ptr = &dark as *const _ as *const std::ffi::c_void;
         let dark_size = std::mem::size_of::<BOOL>() as u32;
         // Attribute 20 since Windows 10 20H1; older builds only know 19.
-        if DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark_ptr, dark_size).is_err() {
+        if DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark_ptr, dark_size).is_err()
+        {
             let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), dark_ptr, dark_size);
         }
 
@@ -1053,9 +1040,7 @@ pub fn apply_rounded_corners(hwnd: HWND, maximized: bool) {
     static LAST_SHAPE: std::sync::Mutex<Option<(isize, i32, i32, bool)>> =
         std::sync::Mutex::new(None);
     let key = (hwnd.0 as isize, width, height, maximized);
-    let mut last = LAST_SHAPE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let mut last = LAST_SHAPE.lock().unwrap_or_else(|err| err.into_inner());
     if *last == Some(key) {
         return;
     }
@@ -1079,7 +1064,6 @@ pub fn reveal_path(path: &Path) {
     util::reveal_in_explorer(path);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::{MonitorInfo, RectI};
@@ -1090,8 +1074,18 @@ mod tests {
             id: String::new(),
             ordinal: 0,
             name: String::new(),
-            rect: RectI { left: 0, top: 0, right: 1920, bottom: 1080 },
-            work: RectI { left: 0, top: 0, right: 1920, bottom: 1080 },
+            rect: RectI {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work: RectI {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             primary: false,
             dpi: 96,
         }
@@ -1099,7 +1093,8 @@ mod tests {
 
     #[test]
     fn monitor_identity_ignores_the_interface_guid_and_case() {
-        let path = r"\\?\DISPLAY#GSM5C8A#5&d89a054&1&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        let path =
+            r"\\?\DISPLAY#GSM5C8A#5&d89a054&1&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
         assert_eq!(
             super::normalize_monitor_identity(path).as_deref(),
             Some(r"\\?\DISPLAY#GSM5C8A#5&D89A054&1&UID4353")
@@ -1148,7 +1143,10 @@ mod tests {
         assert!(!super::covers_monitor(&rect(0, 0, 960, 1080), &screen));
         // Empty windows/monitors never match.
         assert!(!super::covers_monitor(&rect(0, 0, 0, 0), &screen));
-        assert!(!super::covers_monitor(&rect(0, 0, 1920, 1080), &rect(0, 0, 0, 0)));
+        assert!(!super::covers_monitor(
+            &rect(0, 0, 1920, 1080),
+            &rect(0, 0, 0, 0)
+        ));
     }
 
     #[test]
@@ -1199,12 +1197,10 @@ mod tests {
 
         // The game pauses screen 2; the window behind it must not pause screen
         // 1 through the occlusion check.
-        assert!(super::monitors_occluded_by(
-            &[fullscreen, behind],
-            &monitors,
-            &fullscreen_keys
-        )
-        .is_empty());
+        assert!(
+            super::monitors_occluded_by(&[fullscreen, behind], &monitors, &fullscreen_keys)
+                .is_empty()
+        );
 
         // A large window on screen 1 only occludes screen 1.
         let covered_one = rect(0, 0, 1920, 1050);
@@ -1224,14 +1220,23 @@ mod tests {
     #[test]
     fn parking_position_is_not_saved_as_a_visible_placement() {
         let screens = vec![rect(0, 0, 1920, 1080)];
-        assert!(super::rect_has_visible_area(rect(200, 120, 1440, 920), &screens));
+        assert!(super::rect_has_visible_area(
+            rect(200, 120, 1440, 920),
+            &screens
+        ));
         // The off-screen parking spot (or any rect outside every monitor) is
         // rejected so the next "Open from tray" recenters the window.
         assert!(!super::rect_has_visible_area(
             rect(-32000, -32000, -30760, -31200),
             &screens
         ));
-        assert!(!super::rect_has_visible_area(rect(4000, 120, 5240, 920), &screens));
-        assert!(!super::rect_has_visible_area(rect(200, 120, 200, 920), &screens));
+        assert!(!super::rect_has_visible_area(
+            rect(4000, 120, 5240, 920),
+            &screens
+        ));
+        assert!(!super::rect_has_visible_area(
+            rect(200, 120, 200, 920),
+            &screens
+        ));
     }
 }

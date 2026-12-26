@@ -26,9 +26,17 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Read version and verify tag
         shell: pwsh
@@ -100,6 +108,40 @@ jobs:
           Write-Checksum "dist\aura-v$env:VERSION-windows-x64.zip"
           Write-Checksum "dist\aura-v$env:VERSION-windows-x64-setup.exe"
           Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Verify release artifacts
+        shell: pwsh
+        run: |
+          $v = $env:VERSION
+          $required = @(
+            "dist\aura-v$v-windows-x64.exe",
+            "dist\aura-v$v-windows-x64.exe.sha256",
+            "dist\aura-v$v-windows-x64.zip",
+            "dist\aura-v$v-windows-x64.zip.sha256",
+            "dist\aura-v$v-windows-x64-setup.exe",
+            "dist\aura-v$v-windows-x64-setup.exe.sha256",
+            "certs\aura-selfsigned.cer",
+            "LICENSE",
+            "NOTICE",
+            "THIRD_PARTY_LICENSES.txt",
+            "SOURCE.txt"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) { throw "Missing release artifact: $file" }
+            if ((Get-Item $file).Length -le 0) { throw "Empty release artifact: $file" }
+          }
+          foreach ($file in Get-ChildItem dist -Filter "*.sha256") {
+            $line = (Get-Content $file.FullName -Raw).Trim()
+            if ($line -notmatch '^([0-9a-f]{64})  (\S+)$') {
+              throw "Invalid checksum file: $($file.Name)"
+            }
+            $expected = $Matches[1]
+            $target = Join-Path "dist" $Matches[2]
+            if (-not (Test-Path $target)) { throw "Checksum target missing: $target" }
+            $actual = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne $expected) { throw "Checksum mismatch for $target" }
+          }
+          Write-Host "Release artifacts and checksums verified."
 
       - name: Build release notes
         shell: pwsh

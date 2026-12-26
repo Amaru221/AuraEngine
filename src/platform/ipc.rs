@@ -6,16 +6,16 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING,
-    PIPE_ACCESS_INBOUND,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
+use windows::core::PCWSTR;
 
 use crate::util;
 
@@ -61,8 +61,7 @@ unsafe fn server_loop() {
 
         let mut buffer = vec![0u8; 8192];
         let mut read = 0u32;
-        if unsafe { ReadFile(handle, Some(&mut buffer), Some(&mut read), None) }.is_ok()
-            && read > 0
+        if unsafe { ReadFile(handle, Some(&mut buffer), Some(&mut read), None) }.is_ok() && read > 0
         {
             buffer.truncate(read as usize);
             let text = String::from_utf8_lossy(&buffer)
@@ -71,10 +70,7 @@ unsafe fn server_loop() {
                 .to_string();
             if !text.is_empty() {
                 log::info!("IPC command: {text}");
-                queue()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(text);
+                queue().lock().unwrap_or_else(|e| e.into_inner()).push(text);
             }
         }
 
@@ -110,14 +106,8 @@ pub fn send(command: &str) -> bool {
     loop {
         if let Some(handle) = open_pipe() {
             let mut written = 0u32;
-            let result = unsafe {
-                WriteFile(
-                    handle,
-                    Some(command.as_bytes()),
-                    Some(&mut written),
-                    None,
-                )
-            };
+            let result =
+                unsafe { WriteFile(handle, Some(command.as_bytes()), Some(&mut written), None) };
             unsafe {
                 let _ = CloseHandle(handle);
             }
@@ -147,4 +137,3 @@ pub fn poll() -> Vec<String> {
     let mut queue = queue().lock().unwrap_or_else(|e| e.into_inner());
     std::mem::take(&mut *queue)
 }
-

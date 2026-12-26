@@ -7,18 +7,18 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, MapWindowPoints, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetClientRect,
-    GetParent, GetWindowRect, IsWindow, IsWindowVisible, RegisterClassW, SendMessageTimeoutW,
-    SetWindowPos, ShowWindow, HWND_BOTTOM, HTTRANSPARENT, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    GetParent, GetWindowRect, HTTRANSPARENT, HWND_BOTTOM, IsWindow, IsWindowVisible, MA_NOACTIVATE,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SendMessageTimeoutW, SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_PAINT, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     WS_VISIBLE,
 };
+use windows::core::{PCWSTR, w};
 
 use crate::config::ParentMode;
 use crate::platform::win::{self, MonitorInfo, RectI};
@@ -93,7 +93,8 @@ impl WallpaperHosts {
             return changed;
         }
 
-        let parent_dead = self.parent.is_invalid() || !unsafe { IsWindow(Some(self.parent)).as_bool() };
+        let parent_dead =
+            self.parent.is_invalid() || !unsafe { IsWindow(Some(self.parent)).as_bool() };
         if parent_dead || mode != self.mode {
             self.parent = find_parent(mode);
             self.mode = mode;
@@ -128,10 +129,9 @@ impl WallpaperHosts {
             .iter()
             .filter(|monitor| needed.iter().any(|key| key == &monitor.key))
         {
-            let existing = self
-                .hosts
-                .iter()
-                .position(|h| h.key == monitor.key && h.rect == monitor.rect && !changed.contains(&h.key));
+            let existing = self.hosts.iter().position(|h| {
+                h.key == monitor.key && h.rect == monitor.rect && !changed.contains(&h.key)
+            });
 
             if let Some(index) = existing {
                 let host = self.hosts.remove(index);
@@ -163,13 +163,7 @@ impl WallpaperHosts {
                 changed.push(monitor.key.clone());
             }
 
-            match create_host(
-                &self.class,
-                self.parent,
-                monitor,
-                origin,
-                true,
-            ) {
+            match create_host(&self.class, self.parent, monitor, origin, true) {
                 Ok(hwnd) => {
                     log::info!(
                         "host created for {} at {}x{} (hwnd {:?})",
@@ -225,7 +219,11 @@ impl WallpaperHosts {
         self.origin = origin;
         match create_host(&self.class, self.parent, monitor, origin, true) {
             Ok(hwnd) => {
-                log::info!("host created on demand for {} (hwnd {:?})", monitor.key, hwnd);
+                log::info!(
+                    "host created on demand for {} (hwnd {:?})",
+                    monitor.key,
+                    hwnd
+                );
                 self.hosts.push(HostWindow {
                     key: monitor.key.clone(),
                     hwnd,
@@ -261,10 +259,7 @@ impl WallpaperHosts {
     pub fn set_visible(&mut self, key: &str, visible: bool) {
         if let Some(host) = self.hosts.iter_mut().find(|h| h.key == key) {
             unsafe {
-                let _ = ShowWindow(
-                    host.hwnd,
-                    if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
-                );
+                let _ = ShowWindow(host.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             host.visible = visible;
         }
@@ -273,10 +268,7 @@ impl WallpaperHosts {
     pub fn show_all(&mut self, visible: bool) {
         for host in &mut self.hosts {
             unsafe {
-                let _ = ShowWindow(
-                    host.hwnd,
-                    if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
-                );
+                let _ = ShowWindow(host.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             host.visible = visible;
         }
@@ -411,7 +403,11 @@ pub fn find_parent(mode: ParentMode) -> HWND {
             loop {
                 let next = FindWindowExW(
                     Some(progman),
-                    if child.is_invalid() { None } else { Some(child) },
+                    if child.is_invalid() {
+                        None
+                    } else {
+                        Some(child)
+                    },
                     w!("WorkerW"),
                     PCWSTR::null(),
                 );
@@ -422,8 +418,8 @@ pub fn find_parent(mode: ParentMode) -> HWND {
                 let mut rect = RECT::default();
                 if GetWindowRect(candidate, &mut rect).is_ok() {
                     let r = RectI::from_rect(rect);
-                    let large_enough = r.width() as i64 * r.height() as i64
-                        >= (virtual_rect.area() / 2).max(1);
+                    let large_enough =
+                        r.width() as i64 * r.height() as i64 >= (virtual_rect.area() / 2).max(1);
                     if large_enough {
                         log::info!("using Windows 11 child WorkerW {:?}", candidate);
                         return candidate;
@@ -458,14 +454,7 @@ pub fn find_parent(mode: ParentMode) -> HWND {
 
         let mut defview_worker = HWND::default();
         for worker in &workers {
-            if FindWindowExW(
-                Some(*worker),
-                None,
-                w!("SHELLDLL_DefView"),
-                PCWSTR::null(),
-            )
-            .is_ok()
-            {
+            if FindWindowExW(Some(*worker), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
                 defview_worker = *worker;
                 break;
             }
@@ -475,7 +464,8 @@ pub fn find_parent(mode: ParentMode) -> HWND {
         if !defview_worker.is_invalid() {
             // Classic Windows 10 layout: the WorkerW right after the one that
             // hosts the icon view is the wallpaper layer.
-            if let Ok(next) = FindWindowExW(None, Some(defview_worker), w!("WorkerW"), PCWSTR::null())
+            if let Ok(next) =
+                FindWindowExW(None, Some(defview_worker), w!("WorkerW"), PCWSTR::null())
             {
                 candidate = next;
             }
@@ -514,12 +504,7 @@ pub fn find_parent(mode: ParentMode) -> HWND {
     }
 }
 
-unsafe extern "system" fn wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -566,7 +551,11 @@ pub fn describe_desktop() -> String {
             loop {
                 let next = FindWindowExW(
                     Some(progman),
-                    if child.is_invalid() { None } else { Some(child) },
+                    if child.is_invalid() {
+                        None
+                    } else {
+                        Some(child)
+                    },
                     w!("WorkerW"),
                     PCWSTR::null(),
                 );
@@ -593,7 +582,11 @@ pub fn describe_desktop() -> String {
         loop {
             let next = FindWindowExW(
                 None,
-                if current.is_invalid() { None } else { Some(current) },
+                if current.is_invalid() {
+                    None
+                } else {
+                    Some(current)
+                },
                 w!("WorkerW"),
                 PCWSTR::null(),
             );
@@ -624,7 +617,7 @@ pub fn describe_desktop() -> String {
             let mut hosts = WallpaperHosts::new();
             let _ = hosts.sync(
                 std::slice::from_ref(monitor),
-                &[monitor.key.clone()],
+                std::slice::from_ref(&monitor.key),
                 ParentMode::Auto,
             );
             if let Some(hwnd) = hosts.hwnd_for(&monitor.key) {

@@ -62,20 +62,13 @@ pub(super) fn playback_target_popup(app: &mut AuraApp, ctx: &egui::Context) {
                         chosen = Some(None);
                     }
                     for monitor in app.monitors.clone() {
-                        let selected = app.playback_target.as_deref()
-                            == Some(monitor.key.as_str());
+                        let selected = app.playback_target.as_deref() == Some(monitor.key.as_str());
                         let label = format!(
                             "{}  -  {}",
                             app.monitor_title(&monitor),
                             monitor.resolution()
                         );
-                        if menu_row(
-                            ui,
-                            theme::ICON_MONITOR,
-                            &label,
-                            selected,
-                            false,
-                        ) {
+                        if menu_row(ui, theme::ICON_MONITOR, &label, selected, false) {
                             chosen = Some(Some(monitor.key.clone()));
                         }
                     }
@@ -84,9 +77,7 @@ pub(super) fn playback_target_popup(app: &mut AuraApp, ctx: &egui::Context) {
 
     let area_rect = area.response.rect;
     let pointer = ctx.input(|i| i.pointer.interact_pos());
-    let inside = pointer.is_some_and(|p| {
-        area_rect.contains(p) || anchor.expand(4.0).contains(p)
-    });
+    let inside = pointer.is_some_and(|p| area_rect.contains(p) || anchor.expand(4.0).contains(p));
     let outside_click = ctx.input(|i| i.pointer.any_click()) && !inside;
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if let Some(target) = chosen {
@@ -149,14 +140,7 @@ pub(super) fn playback_bar(app: &mut AuraApp, ctx: &egui::Context) {
                 })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    playback_bar_content(
-                        app,
-                        ui,
-                        bar_bg,
-                        fg,
-                        button_fill,
-                        button_fg,
-                    );
+                    playback_bar_content(app, ui, bar_bg, fg, button_fill, button_fg);
                 });
         });
 }
@@ -247,9 +231,9 @@ fn playback_bar_content(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_size(Vec2::new(left_width, 44.0));
-                let (dot_rect, _) =
-                    ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 4.5, status_color);
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 4.5, status_color);
                 if running_for_target {
                     ui.painter().circle_stroke(
                         dot_rect.center(),
@@ -273,20 +257,13 @@ fn playback_bar_content(
                     };
                     let name = crate::ui::library::truncate(&name, 64);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(name)
-                                .size(13.5)
-                                .strong()
-                                .color(fg),
-                        )
-                        .truncate(),
+                        egui::Label::new(RichText::new(name).size(13.5).strong().color(fg))
+                            .truncate(),
                     )
                     .on_hover_text(tooltip);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&status_text)
-                                .size(11.0)
-                                .color(status_color),
+                            RichText::new(&status_text).size(11.0).color(status_color),
                         )
                         .truncate(),
                     )
@@ -390,8 +367,7 @@ fn playback_bar_content(
                         .color(fg),
                 );
                 let mut volume = app.cfg.volume;
-                let volume_changed =
-                    volume_slider(ui, &mut volume, app.strings.volume, fg);
+                let volume_changed = volume_slider(ui, &mut volume, app.strings.volume, fg);
                 let muted = app.cfg.muted;
                 let mute_icon = if muted {
                     theme::ICON_MUTE
@@ -458,37 +434,26 @@ fn playback_bar_content(
 }
 
 /// Small custom volume slider designed for the accent-colored bar.
-fn volume_slider(
-    ui: &mut egui::Ui,
-    volume: &mut u8,
-    label: &str,
-    fg: Color32,
-) -> bool {
+fn volume_slider(ui: &mut egui::Ui, volume: &mut u8, label: &str, fg: Color32) -> bool {
     let before = *volume;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(88.0, 26.0), Sense::click_and_drag());
-    response.widget_info(|| {
-        egui::WidgetInfo::slider(true, *volume as f64, label)
-    });
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(88.0, 26.0), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::slider(true, *volume as f64, label));
     let track_left = rect.left() + 4.0;
     let track_right = rect.right() - 4.0;
     let track_width = track_right - track_left;
 
-    if response.dragged() || response.clicked() {
-        if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-            let t = ((pointer.x - track_left) / track_width).clamp(0.0, 1.0);
-            *volume = (t * 100.0).round() as u8;
-        }
+    if (response.dragged() || response.clicked())
+        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let t = ((pointer.x - track_left) / track_width).clamp(0.0, 1.0);
+        *volume = (t * 100.0).round() as u8;
     }
     if response.has_focus() {
-        if ui.input(|i| {
-            i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)
-        }) {
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp)) {
             *volume = (*volume).saturating_add(5).min(100);
         }
-        if ui.input(|i| {
-            i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown)
-        }) {
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown))
+        {
             *volume = (*volume).saturating_sub(5);
         }
     }
@@ -521,12 +486,7 @@ fn volume_slider(
         Stroke::new(1.0_f32, with_alpha(fg, 90)),
     );
     if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            8,
-            Stroke::new(1.2_f32, fg),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_stroke(rect, 8, Stroke::new(1.2_f32, fg), egui::StrokeKind::Inside);
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -547,9 +507,7 @@ fn transport_button(
     button_fg: Color32,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     let hovered = response.hovered();
     let focused = response.has_focus();
     let painter = ui.painter();
@@ -596,10 +554,7 @@ fn transport_button(
         painter.rect_stroke(
             rect,
             11,
-            Stroke::new(
-                1.6_f32,
-                if primary { primary_ink } else { bar_fg },
-            ),
+            Stroke::new(1.6_f32, if primary { primary_ink } else { bar_fg }),
             egui::StrokeKind::Inside,
         );
     }
@@ -633,11 +588,8 @@ fn target_button(
         .size()
         .x;
     let width = (12.0 + 15.0 + 7.0 + text_width + 8.0 + 10.0 + 12.0 + 4.0).max(120.0);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-    });
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let hovered = response.hovered();
     let focused = response.has_focus();
     let painter = ui.painter();

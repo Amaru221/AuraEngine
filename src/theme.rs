@@ -1,4 +1,4 @@
-﻿//! Visual theme: palette, fonts and egui styling.
+//! Visual theme: palette, fonts and egui styling.
 #![allow(dead_code)]
 
 use std::path::Path;
@@ -224,9 +224,7 @@ fn srgb_to_linear(channel: u8) -> f32 {
 
 fn relative_luminance(color: Color32) -> f32 {
     let [r, g, b, _] = color.to_array();
-    0.2126 * srgb_to_linear(r)
-        + 0.7152 * srgb_to_linear(g)
-        + 0.0722 * srgb_to_linear(b)
+    0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
 }
 
 /// Dark or white text, whichever gives the higher WCAG contrast ratio on
@@ -329,10 +327,9 @@ pub fn install_fonts(ctx: &egui::Context) {
         ("segoe-bold", r"C:\Windows\Fonts\segoeuib.ttf", 2),
     ] {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                key.to_string(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
+            fonts
+                .font_data
+                .insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
             match flag {
                 0 => have_regular = true,
                 1 => have_semibold = true,
@@ -387,9 +384,10 @@ pub fn install_fonts(ctx: &egui::Context) {
     .into_iter()
     .find_map(|path| std::fs::read(path).ok());
     if let Some(bytes) = icon_font {
-        fonts
-            .font_data
-            .insert("icons".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "icons".to_string(),
+            Arc::new(egui::FontData::from_owned(bytes)),
+        );
         let mut family = vec!["icons".to_string()];
         if have_semibold {
             family.push("segoe-semibold".to_string());
@@ -413,14 +411,12 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.style()).clone();
-    style.text_styles.insert(
-        TextStyle::Heading,
-        bold_font(26.0),
-    );
-    style.text_styles.insert(
-        TextStyle::Body,
-        FontId::new(14.0, FontFamily::Proportional),
-    );
+    style
+        .text_styles
+        .insert(TextStyle::Heading, bold_font(26.0));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
         FontId::new(14.0, FontFamily::Proportional),

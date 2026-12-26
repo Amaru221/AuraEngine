@@ -6,6 +6,14 @@ All notable changes to Aura Engine are documented here.
 
 ### Changed
 
+- Test suite expanded to 72 tests: proxy-cache orphan/partial cleanup, ffmpeg
+  progress-line parsing, proxy batch accounting/completion and cancelled proxy
+  jobs, plus a release-metadata coherence test (SOURCE.txt, installer script,
+  CHANGELOG and README must match `Cargo.toml`).
+- CI and release workflows now enforce `cargo fmt --check` and
+  `cargo clippy --all-targets -- -D warnings`, and the release workflow checks
+  that every expected artifact exists and every SHA-256 checksum matches before
+  publishing. The codebase was formatted with rustfmt and is clippy-clean.
 - Logging is bounded: `aura.log` rotates at 2 MB keeping 3 backups, and old
   `mpv-*.log` files are pruned at startup (keeps the 24 newest, drops files
   older than 14 days).

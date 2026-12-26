@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::Sender;
 
 #[derive(Clone, Debug)]
@@ -60,11 +60,7 @@ pub fn install_mpv(tx: Sender<InstallEvent>) {
 fn install_mpv_inner(tx: &Sender<InstallEvent>) -> Result<PathBuf> {
     let _ = tx.send(InstallEvent::Stage(InstallStage::Contacting));
     let client = github_client(45)?;
-    let assets = latest_release_assets(
-        &client,
-        "shinchiro/mpv-winbuild-cmake",
-        "mpv",
-    )?;
+    let assets = latest_release_assets(&client, "shinchiro/mpv-winbuild-cmake", "mpv")?;
 
     let mut candidates: Vec<&ReleaseAsset> = assets
         .iter()
@@ -275,11 +271,7 @@ fn verify_sha256(archive: &Path, expected: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_archive(
-    archive: &Path,
-    extract_dir: &Path,
-    tx: &Sender<InstallEvent>,
-) -> Result<()> {
+fn extract_archive(archive: &Path, extract_dir: &Path, tx: &Sender<InstallEvent>) -> Result<()> {
     let _ = tx.send(InstallEvent::Stage(InstallStage::Extracting));
     let _ = std::fs::remove_dir_all(extract_dir);
     std::fs::create_dir_all(extract_dir)?;
@@ -326,7 +318,10 @@ fn sha256_file(path: &Path) -> Result<String> {
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    for entry in walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if entry.file_type().is_file()
             && entry
                 .file_name()

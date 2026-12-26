@@ -1,4 +1,4 @@
-﻿//! mpv process management through named-pipe IPC.
+//! mpv process management through named-pipe IPC.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -70,6 +70,7 @@ fn pipe_name(key: &str) -> String {
 }
 
 impl MpvInstance {
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         mpv: &Path,
         hwnd: HWND,
@@ -413,17 +414,14 @@ impl Ipc {
 /// and prevents the UI state from claiming success when nothing was sent.
 fn send_pipe_command(pipe: &str, text: &str) -> Result<()> {
     let mut file = connect_pipe(pipe, Duration::from_millis(700))?;
-    file.write_all(text.as_bytes())
-        .and_then(|_| file.flush())?;
+    file.write_all(text.as_bytes()).and_then(|_| file.flush())?;
 
     let handle = HANDLE(file.as_raw_handle());
     let deadline = Instant::now() + Duration::from_millis(450);
     let mut buffer = [0u8; 4096];
     loop {
         let mut available = 0u32;
-        let peek = unsafe {
-            PeekNamedPipe(handle, None, 0, None, Some(&mut available), None)
-        };
+        let peek = unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) };
         if peek.is_err() {
             return Err(anyhow::anyhow!("mpv IPC closed before acknowledging"));
         }
@@ -456,18 +454,18 @@ fn connect_pipe(pipe: &str, timeout: Duration) -> Result<std::fs::File> {
 }
 
 pub fn resolve_mpv(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured {
-        if path.is_file() {
-            return Some(path.to_path_buf());
-        }
+    if let Some(path) = configured
+        && path.is_file()
+    {
+        return Some(path.to_path_buf());
     }
     // Portable mode: mpv.exe next to aura.exe.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("mpv.exe");
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("mpv.exe");
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
     for candidate in [
@@ -540,4 +538,3 @@ mod tests {
         assert_eq!(fps_filter(60).as_deref(), Some("@aura-fps:fps=60"));
     }
 }
-

@@ -8,8 +8,8 @@ pub use downloads::DownloadEvent;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -24,11 +24,11 @@ use crate::i18n::{self, Strings};
 use crate::online::{self, MotionBgsCategory, Provider, RemoteItem, SearchError};
 use crate::platform::{static_wallpaper, win};
 use crate::proxy::{self, ProxyEvent, ProxyJob, ProxyStore};
-use crate::update::{self, UpdateEvent, UpdateInfo};
 use crate::scanner::thumbs::{self, ThumbRequest, ThumbResult};
 use crate::scanner::{self, MediaItem, ScanEvent};
 use crate::theme;
 use crate::tray::{self, Tray};
+use crate::update::{self, UpdateEvent, UpdateInfo};
 use crate::util;
 
 pub const HUD_COLS: usize = 5;
@@ -93,6 +93,13 @@ pub struct RemoteSearchResult {
     pub result: Result<Vec<RemoteItem>, SearchError>,
 }
 
+/// Terminal result of one proxy job in a library-wide batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyOutcome {
+    Created,
+    Skipped,
+    Failed,
+}
 
 /// Progress of a library-wide 1080p proxy generation run.
 #[derive(Clone, Debug)]
@@ -102,6 +109,43 @@ pub struct ProxyBatch {
     pub created: usize,
     pub skipped: usize,
     pub failed: usize,
+}
+
+impl ProxyBatch {
+    pub fn new(total: usize) -> Self {
+        Self {
+            total,
+            processed: 0,
+            created: 0,
+            skipped: 0,
+            failed: 0,
+        }
+    }
+
+    /// Adds a job queued while the batch is already running.
+    pub fn enqueue(&mut self) {
+        self.total += 1;
+    }
+
+    /// Records one terminal job result. Returns `true` once every job in the
+    /// batch has been processed.
+    pub fn record(&mut self, outcome: ProxyOutcome) -> bool {
+        if self.processed >= self.total {
+            return true;
+        }
+        self.processed += 1;
+        match outcome {
+            ProxyOutcome::Created => self.created += 1,
+            ProxyOutcome::Skipped => self.skipped += 1,
+            ProxyOutcome::Failed => self.failed += 1,
+        }
+        self.processed >= self.total
+    }
+
+    #[cfg(test)]
+    pub fn is_complete(&self) -> bool {
+        self.total > 0 && self.processed >= self.total
+    }
 }
 
 /// Styled popover opened from a card's Apply button.
@@ -405,11 +449,7 @@ fn assigned_display_numbers(
 }
 
 impl AuraApp {
-    fn new(
-        cc: &eframe::CreationContext<'_>,
-        hidden: bool,
-        initial_action: Option<String>,
-    ) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, hidden: bool, initial_action: Option<String>) -> Self {
         util::ensure_dirs();
         std::thread::Builder::new()
             .name("aura-cache-cleanup".into())
@@ -426,10 +466,11 @@ impl AuraApp {
         // Fill legacy assignments with their thumbnail keys once, instead of
         // calling `metadata` + SHA-256 from the Displays page every frame.
         for assignment in cfg.assignments.values_mut() {
-            if assignment.thumb_key.is_empty() && assignment.path.exists() {
-                if let Some(item) = scanner::item_for(&assignment.path) {
-                    assignment.thumb_key = item.thumb_key;
-                }
+            if assignment.thumb_key.is_empty()
+                && assignment.path.exists()
+                && let Some(item) = scanner::item_for(&assignment.path)
+            {
+                assignment.thumb_key = item.thumb_key;
             }
         }
 
@@ -442,11 +483,7 @@ impl AuraApp {
         };
 
         theme::install_fonts(&cc.egui_ctx);
-        theme::set_opacities(
-            cfg.window_opacity,
-            cfg.nav_opacity,
-            cfg.title_opacity,
-        );
+        theme::set_opacities(cfg.window_opacity, cfg.nav_opacity, cfg.title_opacity);
         theme::set_preset(cfg.theme_preset, cfg.theme_bg);
         theme::apply(&cc.egui_ctx, configured_accent);
 
@@ -491,31 +528,30 @@ impl AuraApp {
         let watcher_busy_flag = watcher_busy.clone();
         std::thread::Builder::new()
             .name("aura-pause-watch".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(700));
-                let flags = watcher_flags.load(Ordering::Relaxed);
-                // Nothing is playing and every pause check is disabled: do not
-                // enumerate all top-level windows for nothing.
-                if flags == 0 && !watcher_busy_flag.load(Ordering::Relaxed) {
-                    let _ = pause_tx.try_send(PauseEnv::default());
-                    continue;
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(700));
+                    let flags = watcher_flags.load(Ordering::Relaxed);
+                    // Nothing is playing and every pause check is disabled: do not
+                    // enumerate all top-level windows for nothing.
+                    if flags == 0 && !watcher_busy_flag.load(Ordering::Relaxed) {
+                        let _ = pause_tx.try_send(PauseEnv::default());
+                        continue;
+                    }
+                    // Fullscreen is always measured because it also suspends the
+                    // global shortcuts; occlusion is config-gated. Both checks
+                    // share a single window enumeration.
+                    let monitors = win::monitors();
+                    let state = win::desktop_window_state(&monitors, flags & PAUSE_OCCLUSION != 0);
+                    let env = PauseEnv {
+                        fullscreen: !state.fullscreen_monitors.is_empty(),
+                        fullscreen_monitors: state.fullscreen_monitors,
+                        occluded: !state.occluded_monitors.is_empty(),
+                        occluded_monitors: state.occluded_monitors,
+                        battery: flags & PAUSE_BATTERY != 0 && win::on_battery(),
+                    };
+                    let _ = pause_tx.try_send(env);
                 }
-                // Fullscreen is always measured because it also suspends the
-                // global shortcuts; occlusion is config-gated. Both checks
-                // share a single window enumeration.
-                let monitors = win::monitors();
-                let state = win::desktop_window_state(
-                    &monitors,
-                    flags & PAUSE_OCCLUSION != 0,
-                );
-                let env = PauseEnv {
-                    fullscreen: !state.fullscreen_monitors.is_empty(),
-                    fullscreen_monitors: state.fullscreen_monitors,
-                    occluded: !state.occluded_monitors.is_empty(),
-                    occluded_monitors: state.occluded_monitors,
-                    battery: flags & PAUSE_BATTERY != 0 && win::on_battery(),
-                };
-                let _ = pause_tx.try_send(env);
             })
             .ok();
 
@@ -661,9 +697,11 @@ impl AuraApp {
         let repaint_ctx = cc.egui_ctx.clone();
         std::thread::Builder::new()
             .name("aura-ticker".into())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(2000));
-                repaint_ctx.request_repaint();
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(2000));
+                    repaint_ctx.request_repaint();
+                }
             })
             .ok();
 
@@ -727,10 +765,10 @@ impl AuraApp {
     }
 
     pub fn info(&mut self, text: impl Into<String>) {
-        if let Some(until) = self.suppress_info_until {
-            if Instant::now() < until {
-                return;
-            }
+        if let Some(until) = self.suppress_info_until
+            && Instant::now() < until
+        {
+            return;
         }
         self.toast(text, ToastKind::Info);
     }
@@ -952,8 +990,7 @@ impl AuraApp {
                 [raw.width.max(1), raw.height.max(1)],
                 &raw.rgba,
             );
-            let texture =
-                ctx.load_texture(result.key.clone(), image, egui::TextureOptions::LINEAR);
+            let texture = ctx.load_texture(result.key.clone(), image, egui::TextureOptions::LINEAR);
             let aspect = raw.width as f32 / raw.height.max(1) as f32;
             self.thumb_tick = self.thumb_tick.wrapping_add(1);
             self.thumbs.insert(
@@ -1016,14 +1053,11 @@ impl AuraApp {
         std::thread::Builder::new()
             .name("aura-online".into())
             .spawn(move || {
-                let result = online::search(
-                    provider, &query, page, &key, category, force,
-                );
+                let result = online::search(provider, &query, page, &key, category, force);
                 let _ = tx.send(RemoteSearchResult { page, seq, result });
             })
             .ok();
     }
-
 
     // -----------------------------------------------------------------------
     // Engine / wallpaper application
@@ -1060,11 +1094,7 @@ impl AuraApp {
         let mut failures = Vec::new();
         let mut applied_any = false;
         for key in &keys {
-            let Some(index) = self
-                .monitors
-                .iter()
-                .position(|m| &m.key == key)
-            else {
+            let Some(index) = self.monitors.iter().position(|m| &m.key == key) else {
                 continue;
             };
             let monitor = self.monitors[index].clone();
@@ -1077,16 +1107,16 @@ impl AuraApp {
 
             // Remember the static wallpaper that was active before Aura,
             // including its fit/fill mode so stopping Aura restores it as it was.
-            if !self.cfg.originals.contains_key(key) {
-                if let Ok(wall) = static_wallpaper::get_wallpaper_for(&monitor, Some(index)) {
-                    if !wall.is_empty() && Path::new(&wall) != path {
-                        self.cfg.originals.insert(key.clone(), wall);
-                        if let Some(original_scaling) = static_wallpaper::get_scaling() {
-                            self.cfg
-                                .original_scalings
-                                .insert(key.clone(), original_scaling);
-                        }
-                    }
+            if !self.cfg.originals.contains_key(key)
+                && let Ok(wall) = static_wallpaper::get_wallpaper_for(&monitor, Some(index))
+                && !wall.is_empty()
+                && Path::new(&wall) != path
+            {
+                self.cfg.originals.insert(key.clone(), wall);
+                if let Some(original_scaling) = static_wallpaper::get_scaling() {
+                    self.cfg
+                        .original_scalings
+                        .insert(key.clone(), original_scaling);
                 }
             }
 
@@ -1121,7 +1151,8 @@ impl AuraApp {
                 }
                 MediaKind::Image => {
                     self.engine.stop_monitor(key);
-                    match static_wallpaper::set_wallpaper_for(&monitor, Some(index), path, scaling) {
+                    match static_wallpaper::set_wallpaper_for(&monitor, Some(index), path, scaling)
+                    {
                         Ok(()) => {
                             self.retry_counts.remove(key);
                             true
@@ -1161,11 +1192,11 @@ impl AuraApp {
         }
 
         // A remote/home video becomes part of the library immediately.
-        if let Some(item) = item {
-            if !self.items.iter().any(|i| i.path == item.path) {
-                self.items.insert(0, item);
-                self.invalidate_filter();
-            }
+        if let Some(item) = item
+            && !self.items.iter().any(|i| i.path == item.path)
+        {
+            self.items.insert(0, item);
+            self.invalidate_filter();
         }
 
         if applied_any {
@@ -1241,7 +1272,9 @@ impl AuraApp {
                 }
             }
         }
-        self.cfg.assignments.retain(|_, assignment| assignment.path != path);
+        self.cfg
+            .assignments
+            .retain(|_, assignment| assignment.path != path);
         if self.cfg.last_applied.as_deref() == Some(path) {
             self.cfg.last_applied = None;
         }
@@ -1262,33 +1295,28 @@ impl AuraApp {
             .unwrap_or(Scaling::Fill);
         if Path::new(&path).exists() {
             let index = self.monitors.iter().position(|m| m.key == key);
-            let _ = static_wallpaper::set_wallpaper_for(
-                monitor,
-                index,
-                Path::new(&path),
-                scaling,
-            );
+            let _ = static_wallpaper::set_wallpaper_for(monitor, index, Path::new(&path), scaling);
         }
     }
 
     pub fn restore_originals(&mut self) {
         for (key, path) in self.cfg.originals.clone() {
-            if let Some(index) = self.monitors.iter().position(|m| m.key == key) {
-                if Path::new(&path).exists() {
-                    let monitor = self.monitors[index].clone();
-                    let scaling = self
-                        .cfg
-                        .original_scalings
-                        .get(&key)
-                        .copied()
-                        .unwrap_or(Scaling::Fill);
-                    let _ = static_wallpaper::set_wallpaper_for(
-                        &monitor,
-                        Some(index),
-                        Path::new(&path),
-                        scaling,
-                    );
-                }
+            if let Some(index) = self.monitors.iter().position(|m| m.key == key)
+                && Path::new(&path).exists()
+            {
+                let monitor = self.monitors[index].clone();
+                let scaling = self
+                    .cfg
+                    .original_scalings
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(Scaling::Fill);
+                let _ = static_wallpaper::set_wallpaper_for(
+                    &monitor,
+                    Some(index),
+                    Path::new(&path),
+                    scaling,
+                );
             }
         }
     }
@@ -1458,9 +1486,7 @@ impl AuraApp {
             .items
             .iter()
             .find(|item| item.path == path)
-            .map(|item| {
-                util::thumbs_dir().join(format!("{}.jpg", Self::thumb_key_for(item)))
-            });
+            .map(|item| util::thumbs_dir().join(format!("{}.jpg", Self::thumb_key_for(item))));
         let tx = self.accent_tx.clone();
         std::thread::Builder::new()
             .name("aura-accent".into())
@@ -1478,10 +1504,10 @@ impl AuraApp {
 
     fn poll_accent(&mut self) {
         while let Ok((seq, accent)) = self.accent_rx.try_recv() {
-            if seq == self.accent_seq {
-                if let Some(accent) = accent {
-                    self.set_accent(accent);
-                }
+            if seq == self.accent_seq
+                && let Some(accent) = accent
+            {
+                self.set_accent(accent);
             }
         }
     }
@@ -1526,14 +1552,13 @@ impl AuraApp {
     fn init_updates(&mut self, ctx: &egui::Context) {
         if let Some(cache) = update::UpdateCache::load() {
             self.update_checked = true;
-            if let Some(info) = cache.info() {
-                if update::is_newer(&info.version, env!("CARGO_PKG_VERSION")) {
-                    self.update_available = Some(info);
-                    // Shown shortly after the first wallpaper restore,
-                    // otherwise the "wallpaper applied" toast replaces it.
-                    self.update_toast_at =
-                        Some(Instant::now() + Duration::from_millis(1500));
-                }
+            if let Some(info) = cache.info()
+                && update::is_newer(&info.version, env!("CARGO_PKG_VERSION"))
+            {
+                self.update_available = Some(info);
+                // Shown shortly after the first wallpaper restore,
+                // otherwise the "wallpaper applied" toast replaces it.
+                self.update_toast_at = Some(Instant::now() + Duration::from_millis(1500));
             }
             if cache.is_fresh() {
                 return;
@@ -1666,8 +1691,7 @@ impl AuraApp {
                     update::UpdateCache::record(Some(&info)).save();
                     if !self.update_notified {
                         // Let the wallpaper restore/applied toast finish first.
-                        self.update_toast_at =
-                            Some(Instant::now() + Duration::from_millis(1200));
+                        self.update_toast_at = Some(Instant::now() + Duration::from_millis(1200));
                     }
                     self.update_manual = false;
                 }
@@ -1746,10 +1770,9 @@ impl AuraApp {
                         installer::InstallStage::Contacting => {
                             self.strings.install_contacting.to_string()
                         }
-                        installer::InstallStage::Downloading(asset) => format!(
-                            "{} {asset}",
-                            self.strings.install_downloading
-                        ),
+                        installer::InstallStage::Downloading(asset) => {
+                            format!("{} {asset}", self.strings.install_downloading)
+                        }
                         installer::InstallStage::Extracting => {
                             self.strings.install_extracting.to_string()
                         }
@@ -1763,10 +1786,7 @@ impl AuraApp {
                     self.engine.refresh_mpv(self.cfg.mpv_path.clone());
                     // Video thumbnails that failed for lack of mpv can work now.
                     self.thumb_failed.clear();
-                    self.mpv_version = self
-                        .engine
-                        .mpv_path()
-                        .and_then(crate::engine::mpv::version);
+                    self.mpv_version = self.engine.mpv_path().and_then(crate::engine::mpv::version);
                     self.installing = false;
                     self.install_rx = None;
                     self.mark_dirty();
@@ -1785,8 +1805,6 @@ impl AuraApp {
             self.install_rx = None;
         }
     }
-
-
 
     // -----------------------------------------------------------------------
     // Periodics
@@ -1815,9 +1833,10 @@ impl AuraApp {
 
         let fresh = self.engine.monitors().to_vec();
         if fresh.len() != self.monitors.len()
-            || fresh.iter().zip(self.monitors.iter()).any(|(a, b)| {
-                a.key != b.key || a.id != b.id || a.rect != b.rect || a.dpi != b.dpi
-            })
+            || fresh
+                .iter()
+                .zip(self.monitors.iter())
+                .any(|(a, b)| a.key != b.key || a.id != b.id || a.rect != b.rect || a.dpi != b.dpi)
         {
             self.monitors = fresh;
             // Keep per-monitor scaling selections in sync with reality.
@@ -1934,23 +1953,23 @@ impl AuraApp {
     fn apply_window_state(&mut self, frame: &eframe::Frame) {
         if self.main_hwnd.is_none() {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = frame.window_handle() {
-                if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-                    let raw = win32.hwnd.get();
-                    self.main_hwnd = Some(raw);
-                    win::prepare_window(windows::Win32::Foundation::HWND(raw as *mut _));
-                }
+            if let Ok(handle) = frame.window_handle()
+                && let RawWindowHandle::Win32(win32) = handle.as_raw()
+            {
+                let raw = win32.hwnd.get();
+                self.main_hwnd = Some(raw);
+                win::prepare_window(windows::Win32::Foundation::HWND(raw as *mut _));
             }
         }
         let want_parked = self.hidden;
-        if self.parked != Some(want_parked) {
-            if let Some(hwnd) = self.main_hwnd {
-                win::park_window(
-                    windows::Win32::Foundation::HWND(hwnd as *mut _),
-                    want_parked,
-                );
-                self.parked = Some(want_parked);
-            }
+        if self.parked != Some(want_parked)
+            && let Some(hwnd) = self.main_hwnd
+        {
+            win::park_window(
+                windows::Win32::Foundation::HWND(hwnd as *mut _),
+                want_parked,
+            );
+            self.parked = Some(want_parked);
         }
     }
 }
@@ -1983,10 +2002,10 @@ impl eframe::App for AuraApp {
             self.update_accent_from_last();
         }
 
-        if let Some(at) = self.update_toast_at {
-            if Instant::now() >= at {
-                self.notify_update();
-            }
+        if let Some(at) = self.update_toast_at
+            && Instant::now() >= at
+        {
+            self.notify_update();
         }
 
         // Defer match-based commands until the library has been scanned.
@@ -2000,8 +2019,7 @@ impl eframe::App for AuraApp {
 
         // Pick up an ffmpeg installed/removed after startup without restarting:
         // re-check when the window regains focus or while Settings is open.
-        let focused = ctx
-            .input(|input| input.viewport().focused.unwrap_or(false));
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
         let focus_gained = focused && !self.window_was_focused;
         self.window_was_focused = focused;
         if (focus_gained || self.nav == Nav::Settings)
@@ -2095,10 +2113,7 @@ impl eframe::App for AuraApp {
 
         if let Some(hwnd) = self.main_hwnd {
             let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
-            win::apply_rounded_corners(
-                windows::Win32::Foundation::HWND(hwnd as *mut _),
-                maximized,
-            );
+            win::apply_rounded_corners(windows::Win32::Foundation::HWND(hwnd as *mut _), maximized);
         }
 
         if self.dirty && self.last_edit.elapsed() > Duration::from_millis(800) {
@@ -2231,12 +2246,11 @@ pub fn run(hidden: bool, action: Option<String>) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("{err}"))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::{
-        assigned_display_numbers, pause_flags, step_index, PAUSE_BATTERY, PAUSE_FULLSCREEN,
-        PAUSE_OCCLUSION,
+        PAUSE_BATTERY, PAUSE_FULLSCREEN, PAUSE_OCCLUSION, ProxyBatch, ProxyOutcome,
+        assigned_display_numbers, pause_flags, step_index,
     };
     use crate::config::{Assignment, Config, Scaling};
     use crate::platform::win::{MonitorInfo, RectI};
@@ -2349,16 +2363,62 @@ mod tests {
 
     #[test]
     fn pause_flags_only_include_enabled_checks() {
-        let mut cfg = Config::default();
-        cfg.pause_on_fullscreen = true;
-        cfg.pause_on_occlusion = false;
-        cfg.pause_on_battery = true;
+        let cfg = Config {
+            pause_on_fullscreen: true,
+            pause_on_occlusion: false,
+            pause_on_battery: true,
+            ..Config::default()
+        };
         assert_eq!(pause_flags(&cfg), PAUSE_FULLSCREEN | PAUSE_BATTERY);
-        cfg.pause_on_fullscreen = false;
-        cfg.pause_on_battery = false;
+        let cfg = Config {
+            pause_on_fullscreen: false,
+            pause_on_occlusion: false,
+            pause_on_battery: false,
+            ..Config::default()
+        };
         assert_eq!(pause_flags(&cfg), 0);
-        cfg.pause_on_occlusion = true;
+        let cfg = Config {
+            pause_on_fullscreen: false,
+            pause_on_occlusion: true,
+            pause_on_battery: false,
+            ..Config::default()
+        };
         assert_eq!(pause_flags(&cfg), PAUSE_OCCLUSION);
+    }
+
+    #[test]
+    fn proxy_batch_records_created_skipped_and_failed() {
+        let mut batch = ProxyBatch::new(3);
+        assert!(!batch.is_complete());
+        assert!(!batch.record(ProxyOutcome::Created));
+        assert!(!batch.record(ProxyOutcome::Skipped));
+        assert!(!batch.is_complete());
+        assert!(batch.record(ProxyOutcome::Failed));
+        assert!(batch.is_complete());
+        assert_eq!(batch.processed, 3);
+        assert_eq!((batch.created, batch.skipped, batch.failed), (1, 1, 1));
+        // Extra results after completion do not overflow the counters.
+        assert!(batch.record(ProxyOutcome::Created));
+        assert_eq!(batch.processed, 3);
+        assert_eq!(batch.created, 1);
+    }
+
+    #[test]
+    fn proxy_batch_enqueue_during_run_extends_total() {
+        let mut batch = ProxyBatch::new(2);
+        assert!(!batch.record(ProxyOutcome::Created));
+        batch.enqueue();
+        assert_eq!(batch.total, 3);
+        assert!(!batch.is_complete());
+        assert!(!batch.record(ProxyOutcome::Created));
+        assert!(batch.record(ProxyOutcome::Skipped));
+        assert!(batch.is_complete());
+    }
+
+    #[test]
+    fn proxy_batch_empty_is_not_reported_complete() {
+        let batch = ProxyBatch::new(0);
+        assert!(!batch.is_complete());
     }
 }
 

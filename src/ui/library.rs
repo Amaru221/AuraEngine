@@ -3,13 +3,9 @@
 use std::path::Path;
 
 use eframe::egui;
-use egui::{
-    Align, Color32, Layout, Rect, RichText, Sense, Stroke, Vec2,
-};
+use egui::{Align, Color32, Layout, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::app::{
-    ApplyMenuState, AuraApp, DeleteConfirmState, Filter, SortOrder,
-};
+use crate::app::{ApplyMenuState, AuraApp, DeleteConfirmState, Filter, SortOrder};
 use crate::config::MediaKind;
 use crate::proxy::ProxyUiState;
 use crate::scanner::MediaItem;
@@ -21,12 +17,16 @@ use crate::ui::card::{CARD_H, CARD_RADIUS, CARD_TEXT_H, CARD_W, IMAGE_RADIUS};
 const GAP: f32 = 14.0;
 
 pub use crate::ui::card::{
-    cover_uv, draw_card, paint_rounded_image, truncate, truncate_to_width, CardInfo, CardLabels,
+    CardInfo, CardLabels, cover_uv, draw_card, paint_rounded_image, truncate, truncate_to_width,
 };
 
 impl AuraApp {
     pub fn library_ui(&mut self, ui: &mut egui::Ui) {
-        page_header(ui, self.strings.library_title, self.strings.library_subtitle);
+        page_header(
+            ui,
+            self.strings.library_title,
+            self.strings.library_subtitle,
+        );
 
         self.library_toolbar(ui);
         ui.add_space(12.0);
@@ -220,13 +220,13 @@ impl AuraApp {
                 if ui.button(self.strings.rescan).clicked() {
                     self.rescan();
                 }
-                if ui.button(self.strings.add_folder).clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        self.cfg.add_library_dir(folder);
-                        self.mark_dirty();
-                        self.rescan();
-                        self.info(self.strings.toast_folder_added);
-                    }
+                if ui.button(self.strings.add_folder).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.cfg.add_library_dir(folder);
+                    self.mark_dirty();
+                    self.rescan();
+                    self.info(self.strings.toast_folder_added);
                 }
             });
         });
@@ -279,11 +279,13 @@ impl AuraApp {
     fn library_empty(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(70.0);
-            ui.label(
-                theme::icon_large(theme::ICON_PICTURES, 46.0).color(theme::border()),
-            );
+            ui.label(theme::icon_large(theme::ICON_PICTURES, 46.0).color(theme::border()));
             ui.add_space(10.0);
-            ui.label(RichText::new(self.strings.empty_library).size(18.0).strong());
+            ui.label(
+                RichText::new(self.strings.empty_library)
+                    .size(18.0)
+                    .strong(),
+            );
             ui.add_space(4.0);
             ui.label(
                 RichText::new(self.strings.empty_library_hint)
@@ -294,12 +296,12 @@ impl AuraApp {
             ui.horizontal(|ui| {
                 let total = ui.available_width();
                 ui.add_space(total / 2.0 - 150.0);
-                if super::primary_button(ui, self.strings.add_folder).clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                        self.cfg.add_library_dir(folder);
-                        self.mark_dirty();
-                        self.rescan();
-                    }
+                if super::primary_button(ui, self.strings.add_folder).clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.cfg.add_library_dir(folder);
+                    self.mark_dirty();
+                    self.rescan();
                 }
                 if ui.button(self.strings.nav_explore).clicked() {
                     self.nav = crate::app::Nav::Explore;
@@ -327,7 +329,8 @@ impl AuraApp {
             Some(item.folder.as_str())
         };
 
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
         let selected = self.selection.contains(&item.path);
         let proxy_state = (item.kind == MediaKind::Video).then(|| self.proxy_state(&item.path));
         let proxy_tooltip = match proxy_state {
@@ -438,14 +441,10 @@ impl AuraApp {
                 // Both clicks of a double click report `clicked()`; debounce
                 // the same card so the wallpaper is only restarted once.
                 let now = std::time::Instant::now();
-                let duplicate = self
-                    .last_apply_click
-                    .as_ref()
-                    .is_some_and(|(path, at)| {
-                        path == &item.path
-                            && now.duration_since(*at)
-                                < std::time::Duration::from_millis(450)
-                    });
+                let duplicate = self.last_apply_click.as_ref().is_some_and(|(path, at)| {
+                    path == &item.path
+                        && now.duration_since(*at) < std::time::Duration::from_millis(450)
+                });
                 if !duplicate {
                     self.last_apply_click = Some((item.path.clone(), now));
                     self.apply_media(&item.path, None);
@@ -457,13 +456,11 @@ impl AuraApp {
 
 fn filter_chip(ui: &mut egui::Ui, app: &mut AuraApp, filter: Filter, label: &str) {
     let selected = app.filter == filter;
-    let text = RichText::new(label)
-        .size(12.0)
-        .color(if selected {
-            theme::contrast_on(app.accent)
-        } else {
-            theme::muted()
-        });
+    let text = RichText::new(label).size(12.0).color(if selected {
+        theme::contrast_on(app.accent)
+    } else {
+        theme::muted()
+    });
     let button = egui::Button::new(text)
         .fill(if selected {
             app.accent
@@ -495,10 +492,8 @@ pub fn skeleton_cards(ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
             for _ in 0..columns {
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(CARD_W, CARD_H + CARD_TEXT_H),
-                    Sense::hover(),
-                );
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(CARD_W, CARD_H + CARD_TEXT_H), Sense::hover());
                 let painter = ui.painter();
                 painter.rect_filled(rect, CARD_RADIUS as u8, theme::card());
                 let image_rect = Rect::from_min_size(

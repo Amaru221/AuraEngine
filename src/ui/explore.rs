@@ -6,7 +6,7 @@ use egui::{Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
 use crate::app::{ApplyMenuState, AuraApp, DeleteConfirmState};
 use crate::online::{MotionBgsCategory, Provider, SearchError};
 use crate::theme;
-use crate::ui::library::{draw_card, CardInfo, CardLabels};
+use crate::ui::library::{CardInfo, CardLabels, draw_card};
 use crate::ui::page_header;
 
 const CARD_W: f32 = 236.0;
@@ -16,7 +16,11 @@ const GAP: f32 = 14.0;
 
 impl AuraApp {
     pub fn explore_ui(&mut self, ui: &mut egui::Ui) {
-        page_header(ui, self.strings.explore_title, self.strings.explore_subtitle);
+        page_header(
+            ui,
+            self.strings.explore_title,
+            self.strings.explore_subtitle,
+        );
         self.explore_toolbar(ui);
         if self.remote_provider == Provider::MotionBgs {
             ui.add_space(10.0);
@@ -77,11 +81,9 @@ impl AuraApp {
                     self.strings.connection_error_hint,
                     false,
                 ),
-                SearchError::Empty(_) => (
-                    self.strings.no_results,
-                    self.strings.no_results_hint,
-                    false,
-                ),
+                SearchError::Empty(_) => {
+                    (self.strings.no_results, self.strings.no_results_hint, false)
+                }
                 SearchError::Other(_) => (
                     self.strings.catalog_error_title,
                     self.strings.catalog_error_hint,
@@ -115,20 +117,14 @@ impl AuraApp {
                     }
                     if let Some(detail) = &detail {
                         ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(detail)
-                                .size(11.0)
-                                .color(theme::muted()),
-                        );
+                        ui.label(RichText::new(detail).size(11.0).color(theme::muted()));
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button(self.strings.retry).clicked() {
                             retry = true;
                         }
-                        if is_motionbgs
-                            && ui.button(self.strings.open_in_browser).clicked()
-                        {
+                        if is_motionbgs && ui.button(self.strings.open_in_browser).clicked() {
                             open_site = true;
                         }
                     });
@@ -167,9 +163,7 @@ impl AuraApp {
         if self.remote.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(70.0);
-                ui.label(
-                    theme::icon_large(theme::ICON_GLOBE, 42.0).color(theme::border()),
-                );
+                ui.label(theme::icon_large(theme::ICON_GLOBE, 42.0).color(theme::border()));
                 ui.add_space(10.0);
                 ui.label(RichText::new(self.strings.no_results).color(theme::muted()));
             });
@@ -208,9 +202,12 @@ impl AuraApp {
             if self.remote_provider.supports_pages() {
                 if self.remote_loading {
                     ui.spinner();
-                    ui.label(RichText::new(self.strings.loading).size(12.0).color(theme::muted()));
-                } else if self.remote_error.is_none()
-                    && ui.button(self.strings.load_more).clicked()
+                    ui.label(
+                        RichText::new(self.strings.loading)
+                            .size(12.0)
+                            .color(theme::muted()),
+                    );
+                } else if self.remote_error.is_none() && ui.button(self.strings.load_more).clicked()
                 {
                     self.remote_page = self.remote_page.saturating_add(1);
                     self.search_online(false);
@@ -246,11 +243,7 @@ impl AuraApp {
                     theme::muted()
                 });
                 let button = egui::Button::new(text)
-                    .fill(if selected {
-                        self.accent
-                    } else {
-                        theme::card()
-                    })
+                    .fill(if selected { self.accent } else { theme::card() })
                     .stroke(if selected {
                         Stroke::NONE
                     } else {
@@ -325,11 +318,7 @@ impl AuraApp {
                     theme::muted()
                 });
                 let button = egui::Button::new(text)
-                    .fill(if selected {
-                        self.accent
-                    } else {
-                        theme::card()
-                    })
+                    .fill(if selected { self.accent } else { theme::card() })
                     .stroke(if selected {
                         Stroke::NONE
                     } else {

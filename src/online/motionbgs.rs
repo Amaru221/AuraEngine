@@ -15,8 +15,7 @@ use super::{RemoteItem, SearchError};
 use crate::config::MediaKind;
 
 const BASE: &str = "https://motionbgs.com";
-const USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum MotionBgsCategory {
@@ -76,20 +75,17 @@ pub fn search(
     category: MotionBgsCategory,
     force: bool,
 ) -> std::result::Result<Vec<RemoteItem>, SearchError> {
-    if !force {
-        if let Some(items) = load_cached(query, page, category) {
-            log::debug!(
-                "MotionBGS cache hit ({} cards, query={query:?}, page={page}, {})",
-                items.len(),
-                category.id()
-            );
-            return Ok(items);
-        }
+    if !force && let Some(items) = load_cached(query, page, category) {
+        log::debug!(
+            "MotionBGS cache hit ({} cards, query={query:?}, page={page}, {})",
+            items.len(),
+            category.id()
+        );
+        return Ok(items);
     }
 
     let url = build_url(query, page, category);
-    let client = super::http_client()
-        .map_err(|err| SearchError::Other(format!("{err:#}")))?;
+    let client = super::http_client().map_err(|err| SearchError::Other(format!("{err:#}")))?;
     let response = client
         .get(&url)
         .timeout(std::time::Duration::from_secs(15))
@@ -144,11 +140,7 @@ pub fn search(
 
     if !status.is_success() {
         if is_block_body(&body) {
-            let detail = block_detail(
-                status_code,
-                cf_ray.as_deref(),
-                cf_mitigated.as_deref(),
-            );
+            let detail = block_detail(status_code, cf_ray.as_deref(), cf_mitigated.as_deref());
             log::warn!("MotionBGS challenge/block: {detail}");
             return Err(SearchError::Blocked {
                 status: status_code,
@@ -162,11 +154,7 @@ pub fn search(
     if items.is_empty() {
         // A successful response can still be a Cloudflare challenge page.
         if is_block_body(&body) {
-            let detail = block_detail(
-                status_code,
-                cf_ray.as_deref(),
-                cf_mitigated.as_deref(),
-            );
+            let detail = block_detail(status_code, cf_ray.as_deref(), cf_mitigated.as_deref());
             log::warn!("MotionBGS challenge page: {detail}");
             return Err(SearchError::Blocked {
                 status: status_code,
@@ -239,18 +227,17 @@ struct CachedResults {
     items: Vec<RemoteItem>,
 }
 
-static MEMORY_CACHE: OnceLock<Mutex<HashMap<String, (u128, Vec<RemoteItem>)>>> =
-    OnceLock::new();
+type CachedMemory = HashMap<String, (u128, Vec<RemoteItem>)>;
+
+static MEMORY_CACHE: OnceLock<Mutex<CachedMemory>> = OnceLock::new();
 static CACHE_STORES: AtomicUsize = AtomicUsize::new(0);
 
-fn memory_cache() -> &'static Mutex<HashMap<String, (u128, Vec<RemoteItem>)>> {
+fn memory_cache() -> &'static Mutex<CachedMemory> {
     MEMORY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn remember(key: String, saved_ms: u128, items: Vec<RemoteItem>) {
-    let mut cache = memory_cache()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let mut cache = memory_cache().lock().unwrap_or_else(|err| err.into_inner());
     cache.insert(key, (saved_ms, items));
     while cache.len() > MAX_MEMORY_ENTRIES {
         let Some(oldest) = cache
@@ -282,18 +269,12 @@ fn cache_path(key: &str) -> PathBuf {
     cache_dir().join(format!("motionbgs-{key}.json"))
 }
 
-fn load_cached(
-    query: &str,
-    page: u32,
-    category: MotionBgsCategory,
-) -> Option<Vec<RemoteItem>> {
+fn load_cached(query: &str, page: u32, category: MotionBgsCategory) -> Option<Vec<RemoteItem>> {
     let key = cache_key(query, page, category);
     let now = crate::util::now_ms();
 
     {
-        let mut cache = memory_cache()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+        let mut cache = memory_cache().lock().unwrap_or_else(|err| err.into_inner());
         if let Some((saved, items)) = cache.get(&key) {
             if now.saturating_sub(*saved) <= CACHE_TTL_MS {
                 return Some(items.clone());
@@ -314,12 +295,7 @@ fn load_cached(
     Some(cached.items)
 }
 
-fn store_cached(
-    query: &str,
-    page: u32,
-    category: MotionBgsCategory,
-    items: &[RemoteItem],
-) {
+fn store_cached(query: &str, page: u32, category: MotionBgsCategory, items: &[RemoteItem]) {
     let key = cache_key(query, page, category);
     let saved_ms = crate::util::now_ms();
     remember(key.clone(), saved_ms, items.to_vec());
@@ -344,7 +320,10 @@ fn store_cached(
         }
     }
 
-    if CACHE_STORES.fetch_add(1, Ordering::Relaxed) % 20 == 0 {
+    if CACHE_STORES
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(20)
+    {
         prune_cache(&dir);
     }
 }
@@ -428,8 +407,8 @@ pub fn parse_html(html: &str) -> Vec<RemoteItem> {
         let block = &body[start..end];
         pos = end;
 
-        let is_card = block.contains("/i/c/364x205/media/")
-            || block.contains("/i/c/546x308/media/");
+        let is_card =
+            block.contains("/i/c/364x205/media/") || block.contains("/i/c/546x308/media/");
         if !is_card {
             continue;
         }
@@ -498,10 +477,7 @@ fn extract_media(block: &str) -> Option<(String, String)> {
     let rest = parts.next()?;
     let jpg = rest.find(".jpg")?;
     let filename = &rest[..jpg];
-    if id.is_empty()
-        || filename.is_empty()
-        || !id.chars().all(|c| c.is_ascii_digit())
-    {
+    if id.is_empty() || filename.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     Some((id.to_string(), filename.to_string()))
@@ -602,16 +578,23 @@ mod tests {
             build_url("gojo", 1, MotionBgsCategory::Anime),
             "https://motionbgs.com/search?q=gojo"
         );
-        assert_eq!(MotionBgsCategory::from_id("4k"), Some(MotionBgsCategory::Ultra4k));
+        assert_eq!(
+            MotionBgsCategory::from_id("4k"),
+            Some(MotionBgsCategory::Ultra4k)
+        );
         assert_eq!(MotionBgsCategory::from_id("nope"), None);
     }
 
     #[test]
     fn detects_cloudflare_block_pages() {
         assert!(is_block_body("Just a moment..."));
-        assert!(is_block_body("<title>Access denied | motionbgs.com used Cloudflare</title>"));
+        assert!(is_block_body(
+            "<title>Access denied | motionbgs.com used Cloudflare</title>"
+        ));
         assert!(is_block_body("Error 1020: Access denied"));
-        assert!(!is_block_body("<html><body><div class=tmb>normal catalog</div></body></html>"));
+        assert!(!is_block_body(
+            "<html><body><div class=tmb>normal catalog</div></body></html>"
+        ));
     }
 
     #[test]

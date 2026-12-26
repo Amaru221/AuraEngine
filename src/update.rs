@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -174,8 +174,7 @@ pub fn download_and_verify(
     download_inner(info, tx).map_err(|err| format!("{err:#}"))
 }
 
-const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/Amaru221/AuraEngine/releases/download/";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/Amaru221/AuraEngine/releases/download/";
 
 fn trusted_release_url(url: &str) -> bool {
     url.starts_with(RELEASE_DOWNLOAD_PREFIX)
@@ -220,7 +219,9 @@ fn download_inner(
         .as_ref()
         .ok_or_else(|| anyhow!("the release has no SHA-256 checksum"))?;
     if !trusted_release_url(setup_url) || !trusted_release_url(sha_url) {
-        return Err(anyhow!("release asset URL is not from the official repository"));
+        return Err(anyhow!(
+            "release asset URL is not from the official repository"
+        ));
     }
 
     let dir = util::data_root().join("updates");
@@ -291,14 +292,12 @@ fn sha256_file(path: &std::path::Path) -> Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!(
-        "{}",
-        hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .to_string())
 }
 
 /// Compares dotted numeric versions, ignoring a leading `v` and pre-release
@@ -355,5 +354,47 @@ mod tests {
         assert!(!is_newer("1.0.11", "1.0.11"));
         assert!(!is_newer("1.0.9", "1.0.10"));
         assert!(!is_newer("v2.0.0-beta", "2.0.0"));
+    }
+
+    #[test]
+    fn release_metadata_matches_cargo_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        let tag = format!("v{version}");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        let source = std::fs::read_to_string(root.join("SOURCE.txt")).expect("SOURCE.txt");
+        assert!(
+            source.contains(&format!("Aura Engine {tag}")),
+            "SOURCE.txt title must match {tag}"
+        );
+        assert!(
+            source.contains(&format!(
+                "https://github.com/Amaru221/AuraEngine/tree/{tag}"
+            )),
+            "SOURCE.txt source URL must point to {tag}"
+        );
+
+        let iss =
+            std::fs::read_to_string(root.join("installer/aura.iss")).expect("installer/aura.iss");
+        assert!(
+            iss.contains(&format!("#define MyAppVersion \"{version}\"")),
+            "installer/aura.iss MyAppVersion must be {version}"
+        );
+        assert!(
+            iss.contains(&format!("/DMyAppVersion={version}")),
+            "installer/aura.iss usage comment must use {version}"
+        );
+
+        let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).expect("CHANGELOG.md");
+        assert!(
+            changelog.contains(&format!("## [{version}]")),
+            "CHANGELOG.md must contain a section for {version}"
+        );
+
+        let readme = std::fs::read_to_string(root.join("README.md")).expect("README.md");
+        assert!(
+            readme.contains(&format!("aura-v{version}-windows-x64-setup.exe")),
+            "README.md artifact examples must reference {version}"
+        );
     }
 }

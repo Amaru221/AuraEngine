@@ -98,7 +98,12 @@ pub fn paint_rounded_image(
     let pi = std::f32::consts::PI;
     let corners = [
         (rect.left() + radius, rect.top() + radius, pi, 1.5 * pi),
-        (rect.right() - radius, rect.top() + radius, 1.5 * pi, 2.0 * pi),
+        (
+            rect.right() - radius,
+            rect.top() + radius,
+            1.5 * pi,
+            2.0 * pi,
+        ),
         (rect.right() - radius, rect.bottom() - radius, 0.0, 0.5 * pi),
         (rect.left() + radius, rect.bottom() - radius, 0.5 * pi, pi),
     ];
@@ -202,9 +207,7 @@ pub fn draw_card(
         } else {
             info.labels.favorite
         };
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(label)
@@ -216,11 +219,7 @@ pub fn draw_card(
             Sense::click(),
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                info.labels.apply,
-            )
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info.labels.apply)
         });
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -233,11 +232,7 @@ pub fn draw_card(
             Sense::click(),
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                info.labels.delete,
-            )
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info.labels.delete)
         });
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -284,7 +279,11 @@ pub fn draw_card(
             let response = ui.interact(
                 rect,
                 egui::Id::new(("aura-card-proxy", info.thumb_key)),
-                if actionable { Sense::click() } else { Sense::hover() },
+                if actionable {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
             );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info.proxy_tooltip)
@@ -353,8 +352,7 @@ pub fn draw_card(
         let strip_h = band_h / FADE_STEPS as f32;
         let y_bottom = (y + strip_h).min(image_rect.bottom());
         let inset = if y_bottom > image_rect.bottom() - IMAGE_RADIUS {
-            let d = (y_bottom - (image_rect.bottom() - IMAGE_RADIUS))
-                .clamp(0.0, IMAGE_RADIUS);
+            let d = (y_bottom - (image_rect.bottom() - IMAGE_RADIUS)).clamp(0.0, IMAGE_RADIUS);
             IMAGE_RADIUS - (IMAGE_RADIUS * IMAGE_RADIUS - d * d).max(0.0).sqrt()
         } else {
             0.0
@@ -394,7 +392,9 @@ pub fn draw_card(
 
     if let Some((chip_rect, state, response)) = &proxy_rect_and_response {
         let hovered = response.as_ref().is_some_and(|response| response.hovered());
-        let focused = response.as_ref().is_some_and(|response| response.has_focus());
+        let focused = response
+            .as_ref()
+            .is_some_and(|response| response.has_focus());
         let font = FontId::proportional(10.5);
         let text = match state {
             ProxyUiState::Available => format!("+ {}", info.proxy_label),
@@ -550,15 +550,15 @@ pub fn draw_card(
                 8,
                 10,
                 14,
-                if heart_hovered || heart_focused { 225 } else { 160 },
+                if heart_hovered || heart_focused {
+                    225
+                } else {
+                    160
+                },
             ),
         );
         if heart_focused {
-            painter.circle_stroke(
-                heart_rect.center(),
-                14.5,
-                Stroke::new(1.5_f32, info.accent),
-            );
+            painter.circle_stroke(heart_rect.center(), 14.5, Stroke::new(1.5_f32, info.accent));
         }
         painter.text(
             heart_rect.center(),
@@ -683,14 +683,9 @@ pub fn draw_card(
             IMAGE_RADIUS as u8,
             Color32::from_rgba_unmultiplied(6, 7, 11, 190),
         );
-        let label = if total > 0 {
-            format!(
-                "{} {}%",
-                info.downloading_label,
-                downloaded.saturating_mul(100) / total
-            )
-        } else {
-            info.downloading_label.to_string()
+        let label = match downloaded.saturating_mul(100).checked_div(total) {
+            Some(percent) => format!("{} {}%", info.downloading_label, percent),
+            None => info.downloading_label.to_string(),
         };
         painter.text(
             image_rect.center(),

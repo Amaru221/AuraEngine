@@ -22,9 +22,7 @@ const SQRT3: f32 = 1.732_050_8;
 /// Screen key for option `index` in the HUD chooser; the extra last option
 /// (index == monitors.len()) means every screen (`None`).
 fn modal_target(monitors: &[win::MonitorInfo], index: usize) -> Option<String> {
-    monitors
-        .get(index)
-        .map(|monitor| monitor.key.clone())
+    monitors.get(index).map(|monitor| monitor.key.clone())
 }
 
 impl AuraApp {
@@ -98,9 +96,7 @@ impl AuraApp {
 
         let accent = self.accent;
         let strings = self.strings;
-        let filtered_hint = self
-            .hud_filtered
-            .then_some(strings.hud_filtered_hint);
+        let filtered_hint = self.hud_filtered.then_some(strings.hud_filtered_hint);
         let hud_monitors = self.monitors.clone();
         let mut modal_open = self.hud_apply_open;
         let mut modal_index = self.hud_apply_index;
@@ -122,8 +118,7 @@ impl AuraApp {
                         // app may still own the foreground. Ask both winit and
                         // Win32 for focus until the overlay actually receives
                         // keyboard events, so no mouse click is needed first.
-                        let focused = ctx
-                            .input(|input| input.viewport().focused.unwrap_or(false));
+                        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
                         if focused {
                             focus_attempts = 0;
                         } else if focus_attempts > 0 {
@@ -172,17 +167,10 @@ impl AuraApp {
                             FontId::new(13.0, egui::FontFamily::Name("icons".into())),
                             theme::text(),
                         );
-                        let close_response = ui.interact(
-                            close_rect,
-                            egui::Id::new("hud-close"),
-                            Sense::click(),
-                        );
+                        let close_response =
+                            ui.interact(close_rect, egui::Id::new("hud-close"), Sense::click());
                         close_response.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
-                                true,
-                                strings.close,
-                            )
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, strings.close)
                         });
                         let close_response = close_response
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -273,8 +261,7 @@ impl AuraApp {
                                 index = (new_page * HUD_PAGE_SIZE).min(len - 1);
                             } else {
                                 let step = if scroll > 0.0 { -1 } else { 1 };
-                                index =
-                                    (index as isize + step).rem_euclid(len as isize) as usize;
+                                index = (index as isize + step).rem_euclid(len as isize) as usize;
                             }
                         }
                         if delta != 0 {
@@ -375,22 +362,17 @@ impl AuraApp {
                             }
                         }
 
-                        if interactive {
-                            if let Some(clicked_index) = clicked {
-                                index = clicked_index.min(len - 1);
-                                modal_open = true;
-                                modal_index = 0;
-                                modal_opened_this_frame = true;
-                            }
+                        if interactive && let Some(clicked_index) = clicked {
+                            index = clicked_index.min(len - 1);
+                            modal_open = true;
+                            modal_index = 0;
+                            modal_opened_this_frame = true;
                         }
 
                         // Hint bar.
                         let hint_rect = Rect::from_center_size(
                             egui::pos2(screen.center().x, screen.bottom() - 34.0),
-                            egui::vec2(
-                                1000.0_f32.min(screen.width() - 60.0).max(200.0),
-                                30.0,
-                            ),
+                            egui::vec2(1000.0_f32.min(screen.width() - 60.0).max(200.0), 30.0),
                         );
                         painter.rect_filled(
                             hint_rect,
@@ -457,14 +439,11 @@ impl AuraApp {
                             let row_gap = 8.0;
                             let header_h = 108.0;
                             let footer_h = 42.0;
-                            let card_h = header_h
-                                + option_count as f32 * (row_h + row_gap)
+                            let card_h = header_h + option_count as f32 * (row_h + row_gap)
                                 - row_gap
                                 + footer_h;
-                            let card_rect = Rect::from_center_size(
-                                screen.center(),
-                                Vec2::new(card_w, card_h),
-                            );
+                            let card_rect =
+                                Rect::from_center_size(screen.center(), Vec2::new(card_w, card_h));
 
                             for (expand, alpha) in [(26.0, 26), (16.0, 40), (8.0, 58)] {
                                 painter.rect_filled(
@@ -477,19 +456,13 @@ impl AuraApp {
                             painter.rect_stroke(
                                 card_rect,
                                 16,
-                                Stroke::new(
-                                    1.0_f32,
-                                    accent.gamma_multiply(0.55),
-                                ),
+                                Stroke::new(1.0_f32, accent.gamma_multiply(0.55)),
                                 StrokeKind::Inside,
                             );
                             let pointer_inside = ui
                                 .input(|input| input.pointer.interact_pos())
                                 .is_some_and(|pos| card_rect.contains(pos));
-                            if backdrop.clicked()
-                                && !pointer_inside
-                                && !modal_opened_this_frame
-                            {
+                            if backdrop.clicked() && !pointer_inside && !modal_opened_this_frame {
                                 modal_close = true;
                             }
 
@@ -517,8 +490,7 @@ impl AuraApp {
                                 theme::text(),
                             );
                             let subtitle = if current_item.folder.is_empty() {
-                                crate::i18n::kind_label(current_item.kind, strings)
-                                    .to_string()
+                                crate::i18n::kind_label(current_item.kind, strings).to_string()
                             } else {
                                 format!(
                                     "{}  -  {}",
@@ -543,16 +515,11 @@ impl AuraApp {
 
                             // Thumbnail preview on the header right.
                             let preview = Rect::from_min_size(
-                                egui::pos2(
-                                    card_rect.right() - 112.0,
-                                    card_rect.top() + 20.0,
-                                ),
+                                egui::pos2(card_rect.right() - 112.0, card_rect.top() + 20.0),
                                 Vec2::new(92.0, 56.0),
                             );
                             painter.rect_filled(preview, 10, Color32::from_rgb(24, 28, 38));
-                            if let Some((texture, aspect)) =
-                                thumbs.get(&current_item.thumb_key)
-                            {
+                            if let Some((texture, aspect)) = thumbs.get(&current_item.thumb_key) {
                                 let uv = cover_uv(*aspect, preview);
                                 crate::ui::library::paint_rounded_image(
                                     &painter,
@@ -574,10 +541,7 @@ impl AuraApp {
                             painter.rect_stroke(
                                 preview,
                                 10,
-                                Stroke::new(
-                                    1.0_f32,
-                                    accent.gamma_multiply(0.30),
-                                ),
+                                Stroke::new(1.0_f32, accent.gamma_multiply(0.30)),
                                 StrokeKind::Inside,
                             );
 
@@ -596,8 +560,7 @@ impl AuraApp {
                                 let row_rect = Rect::from_min_size(
                                     egui::pos2(
                                         card_rect.left() + 16.0,
-                                        rows_top
-                                            + option as f32 * (row_h + row_gap),
+                                        rows_top + option as f32 * (row_h + row_gap),
                                     ),
                                     Vec2::new(card_w - 32.0, row_h),
                                 );
@@ -609,11 +572,7 @@ impl AuraApp {
                                         format!("{} {}", strings.display, monitor.ordinal)
                                     };
                                     let subtitle = if monitor.primary {
-                                        format!(
-                                            "{}  -  {}",
-                                            monitor.resolution(),
-                                            strings.primary
-                                        )
+                                        format!("{}  -  {}", monitor.resolution(), strings.primary)
                                     } else {
                                         monitor.resolution()
                                     };
@@ -655,17 +614,13 @@ impl AuraApp {
                                         } else if focused {
                                             theme::text()
                                         } else {
-                                            Color32::from_rgba_unmultiplied(
-                                                255, 255, 255, 22,
-                                            )
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
                                         },
                                     ),
                                     StrokeKind::Inside,
                                 );
-                                let icon_center = egui::pos2(
-                                    row_rect.left() + 25.0,
-                                    row_rect.center().y,
-                                );
+                                let icon_center =
+                                    egui::pos2(row_rect.left() + 25.0, row_rect.center().y);
                                 painter.circle_filled(
                                     icon_center,
                                     14.0,
@@ -679,10 +634,7 @@ impl AuraApp {
                                     icon_center,
                                     Align2::CENTER_CENTER,
                                     theme::ICON_MONITOR,
-                                    FontId::new(
-                                        14.0,
-                                        egui::FontFamily::Name("icons".into()),
-                                    ),
+                                    FontId::new(14.0, egui::FontFamily::Name("icons".into())),
                                     if selected {
                                         accent
                                     } else {
@@ -710,13 +662,12 @@ impl AuraApp {
                                 );
                                 if !subtitle.is_empty() {
                                     let sub_font = FontId::proportional(11.0);
-                                    let row_sub =
-                                        crate::ui::library::truncate_to_width(
-                                            &painter,
-                                            &subtitle,
-                                            &sub_font,
-                                            row_rect.width() - 76.0,
-                                        );
+                                    let row_sub = crate::ui::library::truncate_to_width(
+                                        &painter,
+                                        &subtitle,
+                                        &sub_font,
+                                        row_rect.width() - 76.0,
+                                    );
                                     painter.text(
                                         egui::pos2(text_x, row_rect.center().y + 8.0),
                                         Align2::LEFT_CENTER,
@@ -726,38 +677,29 @@ impl AuraApp {
                                     );
                                 }
                                 if selected {
-                                    let check_center = egui::pos2(
-                                        row_rect.right() - 24.0,
-                                        row_rect.center().y,
-                                    );
+                                    let check_center =
+                                        egui::pos2(row_rect.right() - 24.0, row_rect.center().y);
                                     painter.circle_filled(check_center, 10.0, accent);
                                     painter.text(
                                         check_center,
                                         Align2::CENTER_CENTER,
                                         theme::ICON_CHECK,
-                                        FontId::new(
-                                            11.0,
-                                            egui::FontFamily::Name("icons".into()),
-                                        ),
+                                        FontId::new(11.0, egui::FontFamily::Name("icons".into())),
                                         theme::contrast_on(accent),
                                     );
                                 }
-                                let response = response
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let response =
+                                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if response.clicked() && !modal_opened_this_frame {
                                     clicked_row = Some(option);
                                 }
                             }
                             if let Some(row) = clicked_row {
                                 modal_index = row;
-                                modal_apply =
-                                    Some(modal_target(&hud_monitors, row));
+                                modal_apply = Some(modal_target(&hud_monitors, row));
                             }
                             painter.text(
-                                egui::pos2(
-                                    card_rect.center().x,
-                                    card_rect.bottom() - 22.0,
-                                ),
+                                egui::pos2(card_rect.center().x, card_rect.bottom() - 22.0),
                                 Align2::CENTER_CENTER,
                                 strings.hud_modal_hint,
                                 FontId::proportional(11.0),
@@ -865,10 +807,8 @@ fn draw_honeycomb(
     let grid_h = 2.0 * radius + (rows - 1.0) * 1.5 * radius;
     let center_y = screen.center().y + 12.0;
 
-    let page_x = |page: isize| {
-        screen.center().x - grid_w / 2.0
-            + (page as f32 - *anim) * (grid_w + 150.0)
-    };
+    let page_x =
+        |page: isize| screen.center().x - grid_w / 2.0 + (page as f32 - *anim) * (grid_w + 150.0);
 
     // Hit-test the current page before painting.
     let pointer = ui.input(|input| input.pointer.hover_pos());
@@ -877,8 +817,7 @@ fn draw_honeycomb(
         if let Some(pointer) = pointer {
             'outer: for row in 0..HUD_ROWS {
                 for col in 0..HUD_COLS {
-                    let item_index =
-                        current_page as usize * HUD_PAGE_SIZE + row * HUD_COLS + col;
+                    let item_index = current_page as usize * HUD_PAGE_SIZE + row * HUD_COLS + col;
                     if item_index >= len {
                         continue;
                     }
@@ -938,13 +877,11 @@ fn draw_honeycomb(
             egui::Id::new("hud-honeycomb-grid"),
             Sense::click(),
         );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-        });
-        if response.clicked() {
-            if let Some(hit) = hover_index {
-                *clicked = Some(hit);
-            }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if response.clicked()
+            && let Some(hit) = hover_index
+        {
+            *clicked = Some(hit);
         }
     }
 
@@ -996,11 +933,7 @@ fn draw_honeycomb(
             },
             FontId::new(20.0, egui::FontFamily::Name("icons".into())),
             if enabled {
-                if hovered {
-                    accent
-                } else {
-                    theme::text()
-                }
+                if hovered { accent } else { theme::text() }
             } else {
                 theme::border()
             },
@@ -1062,11 +995,7 @@ fn draw_honeycomb(
             );
             if interactive
                 && ui
-                    .interact(
-                        rect,
-                        egui::Id::new(("hud-page-dot", page)),
-                        Sense::click(),
-                    )
+                    .interact(rect, egui::Id::new(("hud-page-dot", page)), Sense::click())
                     .clicked()
             {
                 *index = (page * HUD_PAGE_SIZE).min(len - 1);
@@ -1075,6 +1004,7 @@ fn draw_honeycomb(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_hex(
     ui: &egui::Ui,
     center: Pos2,
@@ -1086,7 +1016,14 @@ fn paint_hex(
     is_video: bool,
 ) {
     let painter = ui.painter();
-    let draw_radius = radius * if selected { 1.05 } else if hovered { 1.025 } else { 1.0 };
+    let draw_radius = radius
+        * if selected {
+            1.05
+        } else if hovered {
+            1.025
+        } else {
+            1.0
+        };
     let points = hex_points(center, draw_radius);
 
     // Drop shadow.
@@ -1112,10 +1049,8 @@ fn paint_hex(
     }
 
     if let Some((texture, aspect)) = thumb {
-        let bbox = Rect::from_center_size(
-            center,
-            egui::vec2(SQRT3 * draw_radius, 2.0 * draw_radius),
-        );
+        let bbox =
+            Rect::from_center_size(center, egui::vec2(SQRT3 * draw_radius, 2.0 * draw_radius));
         let uv = cover_uv(*aspect, bbox);
         let mut mesh = Mesh::with_texture(*texture);
         mesh.vertices = points
@@ -1176,8 +1111,7 @@ fn paint_hex(
 
 fn hex_points(center: Pos2, radius: f32) -> [Pos2; 6] {
     std::array::from_fn(|i| {
-        let angle = -std::f32::consts::FRAC_PI_2
-            + i as f32 * std::f32::consts::FRAC_PI_3;
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::FRAC_PI_3;
         center + Vec2::new(angle.cos(), angle.sin()) * radius
     })
 }
@@ -1185,10 +1119,7 @@ fn hex_points(center: Pos2, radius: f32) -> [Pos2; 6] {
 fn hex_center(origin: Pos2, row: usize, col: usize, radius: f32) -> Pos2 {
     let width = SQRT3 * radius;
     egui::pos2(
-        origin.x
-            + col as f32 * width
-            + if row % 2 == 1 { width * 0.5 } else { 0.0 }
-            + width * 0.5,
+        origin.x + col as f32 * width + if row % 2 == 1 { width * 0.5 } else { 0.0 } + width * 0.5,
         origin.y + row as f32 * 1.5 * radius + radius,
     )
 }
@@ -1279,8 +1210,7 @@ fn draw_cinematic(
         let height = width * 9.0 / 16.0;
         let lift = 10.0 * distance.min(1.0) + 8.0 * (distance - 1.0).clamp(0.0, 1.0);
         let x = center.x + rel * 250.0;
-        let rect =
-            Rect::from_center_size(egui::pos2(x, center.y + lift), Vec2::new(width, height));
+        let rect = Rect::from_center_size(egui::pos2(x, center.y + lift), Vec2::new(width, height));
         let skew = 10.0 * rel.signum() * distance.min(1.0);
         let fade = (1.0 - (distance / 2.6) * 0.55).clamp(0.35, 1.0);
 
@@ -1312,12 +1242,7 @@ fn draw_cinematic(
                 Sense::click(),
             );
             response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
-                    true,
-                    selected,
-                    &item.name,
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &item.name)
             });
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1425,12 +1350,7 @@ fn draw_dock(
                 Sense::click(),
             );
             response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
-                    true,
-                    selected,
-                    &item.name,
-                )
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &item.name)
             });
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1470,11 +1390,7 @@ fn paint_card(
         12,
         Stroke::new(
             if selected { 2.0 } else { 1.0_f32 },
-            if selected {
-                accent
-            } else {
-                theme::border()
-            },
+            if selected { accent } else { theme::border() },
         ),
         StrokeKind::Inside,
     );

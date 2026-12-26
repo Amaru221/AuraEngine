@@ -1,8 +1,8 @@
 //! Online download orchestration for `AuraApp`.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::online::{self, RemoteItem};
 use crate::scanner;
@@ -29,19 +29,13 @@ pub enum DownloadEvent {
 }
 
 impl AuraApp {
-
     pub fn download_remote(&mut self, item: RemoteItem, apply: bool) {
         self.download_remote_to(item, apply, None);
     }
 
     /// Downloads an online wallpaper and, when `apply` is true, applies it to
     /// `target` (`None` = every monitor, `Some(key)` = one screen).
-    pub fn download_remote_to(
-        &mut self,
-        item: RemoteItem,
-        apply: bool,
-        target: Option<String>,
-    ) {
+    pub fn download_remote_to(&mut self, item: RemoteItem, apply: bool, target: Option<String>) {
         if !self.downloading.insert(item.id.clone()) {
             return;
         }
@@ -64,12 +58,7 @@ impl AuraApp {
                         total,
                     });
                 };
-                match online::download_cancellable(
-                    &item,
-                    &dest,
-                    Some(&progress),
-                    Some(&cancel),
-                ) {
+                match online::download_cancellable(&item, &dest, Some(&progress), Some(&cancel)) {
                     Ok(path) => {
                         let _ = tx.send(DownloadEvent::Done {
                             id,
@@ -131,15 +120,12 @@ impl AuraApp {
                 } => {
                     match path {
                         Ok(path) => {
-                            self.info(format!(
-                                "{}: {}",
-                                self.strings.toast_download_done, title
-                            ));
-                            if let Some(item) = scanner::item_for(&path) {
-                                if !self.items.iter().any(|i| i.path == item.path) {
-                                    self.items.insert(0, item);
-                                    self.invalidate_filter();
-                                }
+                            self.info(format!("{}: {}", self.strings.toast_download_done, title));
+                            if let Some(item) = scanner::item_for(&path)
+                                && !self.items.iter().any(|i| i.path == item.path)
+                            {
+                                self.items.insert(0, item);
+                                self.invalidate_filter();
                             }
                             if apply {
                                 self.apply_media(&path, target);

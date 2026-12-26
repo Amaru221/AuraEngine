@@ -111,11 +111,7 @@ impl AuraApp {
                     12,
                     Stroke::new(
                         if selected { 1.6 } else { 1.0_f32 },
-                        if selected {
-                            accent
-                        } else {
-                            theme::border()
-                        },
+                        if selected { accent } else { theme::border() },
                     ),
                     StrokeKind::Inside,
                 );
@@ -158,12 +154,8 @@ impl AuraApp {
                     format!("{} · {}", monitor.label(), monitor.resolution())
                 };
                 let subtitle_font = FontId::proportional(11.0);
-                let subtitle = truncate_to_width(
-                    painter,
-                    &subtitle,
-                    &subtitle_font,
-                    rect.width() - 58.0,
-                );
+                let subtitle =
+                    truncate_to_width(painter, &subtitle, &subtitle_font, rect.width() - 58.0);
                 painter.text(
                     egui::pos2(rect.left() + 50.0, rect.center().y + 9.0),
                     Align2::LEFT_CENTER,
@@ -354,11 +346,7 @@ impl AuraApp {
         let map_rects = self.monitor_map_rects.clone();
         let mut clicked: Option<String> = None;
         for (key, rect) in map_rects {
-            let response = ui.interact(
-                rect,
-                egui::Id::new(("monitor-map", &key)),
-                Sense::click(),
-            );
+            let response = ui.interact(rect, egui::Id::new(("monitor-map", &key)), Sense::click());
             let title = monitors
                 .iter()
                 .find(|monitor| monitor.key == key)
@@ -422,10 +410,8 @@ impl AuraApp {
                             monitor.dpi
                         );
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(info).size(11.0).color(theme::muted()),
-                            )
-                            .truncate(),
+                            egui::Label::new(RichText::new(info).size(11.0).color(theme::muted()))
+                                .truncate(),
                         )
                         .on_hover_text(name);
                     });
@@ -439,24 +425,23 @@ impl AuraApp {
                             }
                             self.mark_dirty();
                         }
-                        if ui.button(self.strings.choose_file).clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
+                        if ui.button(self.strings.choose_file).clicked()
+                            && let Some(path) = rfd::FileDialog::new()
                                 .add_filter(
                                     "Wallpapers",
                                     &[
-                                        "mp4", "webm", "mkv", "mov", "jpg", "jpeg",
-                                        "png", "webp", "gif",
+                                        "mp4", "webm", "mkv", "mov", "jpg", "jpeg", "png", "webp",
+                                        "gif",
                                     ],
                                 )
                                 .pick_file()
-                            {
-                                self.apply_to_monitor(&path, monitor.key.clone());
-                            }
+                        {
+                            self.apply_to_monitor(&path, monitor.key.clone());
                         }
-                        if let Some(last) = self.cfg.last_applied.clone() {
-                            if ui.button(self.strings.apply_here).clicked() {
-                                self.apply_to_monitor(&last, monitor.key.clone());
-                            }
+                        if let Some(last) = self.cfg.last_applied.clone()
+                            && ui.button(self.strings.apply_here).clicked()
+                        {
+                            self.apply_to_monitor(&last, monitor.key.clone());
                         }
                     });
                 });
@@ -555,27 +540,22 @@ impl AuraApp {
                             self.monitor_scaling.insert(monitor.key.clone(), scaling);
                             let assignment_key = self.cfg.assignment_key_for(monitor);
                             if let Some(key) = assignment_key {
-                                let image_path = self
-                                    .cfg
-                                    .assignments
-                                    .get_mut(&key)
-                                    .map(|assignment| {
+                                let image_path =
+                                    self.cfg.assignments.get_mut(&key).and_then(|assignment| {
                                         assignment.scaling = scaling;
                                         if assignment.kind == MediaKind::Image {
                                             Some(assignment.path.clone())
                                         } else {
                                             None
                                         }
-                                    })
-                                    .flatten();
+                                    });
                                 // Static wallpapers live in Explorer, not mpv:
                                 // re-apply the image so the new fit mode takes
                                 // effect immediately.
                                 if let Some(path) = image_path {
-                                    let _ =
-                                        crate::platform::static_wallpaper::set_wallpaper_for(
-                                            monitor, None, &path, scaling,
-                                        );
+                                    let _ = crate::platform::static_wallpaper::set_wallpaper_for(
+                                        monitor, None, &path, scaling,
+                                    );
                                 }
                             }
                             self.engine.set_scaling(&monitor.key, scaling);
@@ -607,11 +587,13 @@ impl AuraApp {
             .id_salt(("monitor-strip", &monitor.key))
             .auto_shrink([false, true])
             .show_viewport(ui, |ui, viewport| {
-                let (content_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(total_width.max(1.0), STRIP_CARD_H), Sense::hover());
+                let (content_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(total_width.max(1.0), STRIP_CARD_H),
+                    Sense::hover(),
+                );
                 let start = (viewport.min.x / STRIP_PITCH).floor().max(0.0) as usize;
-                let end = ((viewport.max.x / STRIP_PITCH).ceil() as usize + 2)
-                    .min(self.items.len());
+                let end =
+                    ((viewport.max.x / STRIP_PITCH).ceil() as usize + 2).min(self.items.len());
                 if start >= end {
                     return;
                 }
@@ -684,17 +666,13 @@ impl AuraApp {
                             Stroke::new(2.0_f32, self.accent),
                             StrokeKind::Inside,
                         );
-                        let check_center =
-                            image_rect.right_top() + Vec2::new(-15.0, 15.0);
+                        let check_center = image_rect.right_top() + Vec2::new(-15.0, 15.0);
                         painter.circle_filled(check_center, 9.0, self.accent);
                         painter.text(
                             check_center,
                             Align2::CENTER_CENTER,
                             theme::ICON_CHECK,
-                            FontId::new(
-                                10.0,
-                                egui::FontFamily::Name("icons".into()),
-                            ),
+                            FontId::new(10.0, egui::FontFamily::Name("icons".into())),
                             theme::contrast_on(self.accent),
                         );
                     } else if hovered {
@@ -718,12 +696,7 @@ impl AuraApp {
                     painter.text(
                         egui::pos2(card.left() + 5.0, image_rect.bottom() + 8.0),
                         Align2::LEFT_TOP,
-                        truncate_to_width(
-                            painter,
-                            &item.name,
-                            &name_font,
-                            STRIP_CARD_W - 10.0,
-                        ),
+                        truncate_to_width(painter, &item.name, &name_font, STRIP_CARD_W - 10.0),
                         name_font,
                         theme::text(),
                     );

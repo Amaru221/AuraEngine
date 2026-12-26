@@ -1,18 +1,17 @@
 //! 1080p proxy and ffmpeg orchestration for `AuraApp`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::MediaKind;
 use crate::engine::installer::{self, InstallEvent};
 use crate::platform::win;
 use crate::proxy::{self, ProxyEvent, ProxyJob, ProxyUiState};
 
-use super::{AuraApp, ProxyBatch};
+use super::{AuraApp, ProxyBatch, ProxyOutcome};
 
 impl AuraApp {
-
     // -----------------------------------------------------------------------
     // 1080p proxies & ffmpeg
     // -----------------------------------------------------------------------
@@ -60,12 +59,12 @@ impl AuraApp {
     }
 
     pub(super) fn poll_ffmpeg(&mut self) {
-        if let Some(rx) = &self.ffmpeg_rx {
-            if let Ok(encoder) = rx.try_recv() {
-                log::info!("ffmpeg encoder detected: {:?}", encoder);
-                self.ffmpeg_encoder = encoder;
-                self.ffmpeg_rx = None;
-            }
+        if let Some(rx) = &self.ffmpeg_rx
+            && let Ok(encoder) = rx.try_recv()
+        {
+            log::info!("ffmpeg encoder detected: {:?}", encoder);
+            self.ffmpeg_encoder = encoder;
+            self.ffmpeg_rx = None;
         }
         let events: Vec<InstallEvent> = match &self.ffmpeg_install_rx {
             Some(rx) => {
@@ -117,10 +116,9 @@ impl AuraApp {
     pub(super) fn playback_path_for(&self, monitor: &win::MonitorInfo, source: &Path) -> PathBuf {
         if self.cfg.proxy_enabled
             && proxy::monitor_fits_proxy(monitor.rect.width(), monitor.rect.height())
+            && let Some(proxy_path) = self.proxies.proxy_path(source)
         {
-            if let Some(proxy_path) = self.proxies.proxy_path(source) {
-                return proxy_path;
-            }
+            return proxy_path;
         }
         source.to_path_buf()
     }
@@ -130,10 +128,10 @@ impl AuraApp {
     pub fn sync_proxy_playback(&mut self, source: Option<&Path>) {
         let running = self.engine.running();
         for (key, logical, _paused) in running {
-            if let Some(source) = source {
-                if logical != source {
-                    continue;
-                }
+            if let Some(source) = source
+                && logical != source
+            {
+                continue;
             }
             let Some(monitor) = self.monitors.iter().find(|m| m.key == key).cloned() else {
                 continue;
@@ -152,10 +150,10 @@ impl AuraApp {
         if self.proxies.is_native(source) {
             return ProxyUiState::Native;
         }
-        if let Some((active, fraction)) = &self.proxy_active {
-            if active == source {
-                return ProxyUiState::Building(*fraction);
-            }
+        if let Some((active, fraction)) = &self.proxy_active
+            && active == source
+        {
+            return ProxyUiState::Building(*fraction);
         }
         if self.proxy_queue.iter().any(|queued| queued == source) {
             return ProxyUiState::Queued;
@@ -200,7 +198,7 @@ impl AuraApp {
         }
         self.proxy_queue.push_back(source);
         if let Some(batch) = &mut self.proxy_batch {
-            batch.total += 1;
+            batch.enqueue();
         }
         self.pump_proxy_queue();
     }
@@ -231,13 +229,7 @@ impl AuraApp {
             self.info(self.strings.proxy_nothing_to_do);
             return;
         }
-        self.proxy_batch = Some(ProxyBatch {
-            total: pending,
-            processed: 0,
-            created: 0,
-            skipped: 0,
-            failed: 0,
-        });
+        self.proxy_batch = Some(ProxyBatch::new(pending));
         self.pump_proxy_queue();
     }
 
@@ -318,21 +310,11 @@ impl AuraApp {
 
     /// Records a terminal proxy event in the active batch. Returns true when
     /// every queued job has been processed.
-    fn record_proxy_terminal(&mut self, created: bool, skipped: bool, failed: bool) -> bool {
+    fn record_proxy_terminal(&mut self, outcome: ProxyOutcome) -> bool {
         let Some(batch) = &mut self.proxy_batch else {
             return false;
         };
-        batch.processed += 1;
-        if created {
-            batch.created += 1;
-        }
-        if skipped {
-            batch.skipped += 1;
-        }
-        if failed {
-            batch.failed += 1;
-        }
-        batch.processed >= batch.total
+        batch.record(outcome)
     }
 
     fn finish_proxy_batch(&mut self) {
@@ -364,10 +346,10 @@ impl AuraApp {
         for event in events {
             match event {
                 ProxyEvent::Progress { source, fraction } => {
-                    if let Some((active, current)) = &mut self.proxy_active {
-                        if active == &source {
-                            *current = fraction;
-                        }
+                    if let Some((active, current)) = &mut self.proxy_active
+                        && active == &source
+                    {
+                        *current = fraction;
                     }
                 }
                 ProxyEvent::Done { source, entry } => {
@@ -384,7 +366,7 @@ impl AuraApp {
                     if !in_batch {
                         self.info(format!("{} {name}", self.strings.toast_proxy_done));
                     }
-                    let finished = self.record_proxy_terminal(true, false, false);
+                    let finished = self.record_proxy_terminal(ProxyOutcome::Created);
                     self.proxy_active = None;
                     self.proxy_cancel = None;
                     self.pump_proxy_queue();
@@ -406,7 +388,7 @@ impl AuraApp {
                     if !in_batch {
                         self.info(self.strings.toast_proxy_skipped);
                     }
-                    let finished = self.record_proxy_terminal(false, true, false);
+                    let finished = self.record_proxy_terminal(ProxyOutcome::Skipped);
                     self.proxy_active = None;
                     self.proxy_cancel = None;
                     self.pump_proxy_queue();
@@ -427,7 +409,7 @@ impl AuraApp {
                             self.strings.toast_proxy_failed
                         ));
                     }
-                    let finished = self.record_proxy_terminal(false, false, true);
+                    let finished = self.record_proxy_terminal(ProxyOutcome::Failed);
                     self.proxy_active = None;
                     self.proxy_cancel = None;
                     self.pump_proxy_queue();

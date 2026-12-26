@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Console::{
-    AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
 };
+use windows::core::PCWSTR;
 
 static CONFIG_ROOT: OnceLock<PathBuf> = OnceLock::new();
 static DATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -204,8 +204,7 @@ pub fn cleanup_caches() {
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .unwrap_or_default();
-                if (extension.eq_ignore_ascii_case("part")
-                    || extension.eq_ignore_ascii_case("tmp"))
+                if (extension.eq_ignore_ascii_case("part") || extension.eq_ignore_ascii_case("tmp"))
                     && age_of(&path).is_some_and(|age| age > Duration::from_secs(6 * 3600))
                 {
                     let _ = std::fs::remove_file(&path);
@@ -498,19 +497,18 @@ pub fn console_out(text: &str) {
     {
         // Prefer the inherited stdout so pipes, terminals and test harnesses
         // capture the output.
-        if let Ok(handle) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) } {
-            if !handle.is_invalid() {
-                use std::mem::ManuallyDrop;
-                let mut file = ManuallyDrop::new(unsafe {
-                    std::fs::File::from_raw_handle(handle.0 as _)
-                });
-                let mut line = String::with_capacity(text.len() + 2);
-                line.push_str(text);
-                line.push_str("\r\n");
-                let _ = file.write_all(line.as_bytes());
-                let _ = file.flush();
-                return;
-            }
+        if let Ok(handle) = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }
+            && !handle.is_invalid()
+        {
+            use std::mem::ManuallyDrop;
+            let mut file =
+                ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(handle.0 as _) });
+            let mut line = String::with_capacity(text.len() + 2);
+            line.push_str(text);
+            line.push_str("\r\n");
+            let _ = file.write_all(line.as_bytes());
+            let _ = file.flush();
+            return;
         }
         if let Some(mut file) = console_handle() {
             let _ = file.write_all(text.as_bytes());

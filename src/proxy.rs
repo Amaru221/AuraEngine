@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
@@ -292,10 +292,10 @@ impl ProxyStore {
         let Some(entry) = self.entries.remove(source) else {
             return false;
         };
-        if let Some(path) = self.proxy_paths.remove(source) {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                self.total_bytes = self.total_bytes.saturating_sub(meta.len());
-            }
+        if let Some(path) = self.proxy_paths.remove(source)
+            && let Ok(meta) = std::fs::metadata(&path)
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(meta.len());
         }
         remove_file_soon(self.root.join(&entry.file));
         let _ = self.save();
@@ -404,17 +404,17 @@ pub fn monitor_fits_proxy(width: i32, height: i32) -> bool {
 /// Resolves ffmpeg: configured path, next to the executable, in Aura's bin
 /// folder, or on PATH.
 pub fn resolve_ffmpeg(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured {
-        if path.is_file() {
-            return Some(path.to_path_buf());
-        }
+    if let Some(path) = configured
+        && path.is_file()
+    {
+        return Some(path.to_path_buf());
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("ffmpeg.exe");
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("ffmpeg.exe");
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
     for candidate in [
@@ -508,9 +508,9 @@ pub fn parse_probe(stderr: &str) -> Result<MediaProbe> {
     let mut width = 0u32;
     let mut height = 0u32;
     for line in stderr.lines().filter(|line| line.contains("Video:")) {
-        for token in line.split(|c: char| {
-            c.is_whitespace() || matches!(c, ',' | '[' | ']' | '(' | ')' | ':')
-        }) {
+        for token in line
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '(' | ')' | ':'))
+        {
             if let Some((w, h)) = parse_dims(token) {
                 width = w;
                 height = h;
@@ -536,7 +536,8 @@ fn parse_hms(text: &str) -> Option<f64> {
     let hours: f64 = parts.next()?.trim().parse().ok()?;
     let minutes: f64 = parts.next()?.trim().parse().ok()?;
     let seconds: f64 = parts.next()?.trim().parse().ok()?;
-    if parts.next().is_some() || !(0.0..60.0).contains(&minutes) || !(0.0..60.0).contains(&seconds) {
+    if parts.next().is_some() || !(0.0..60.0).contains(&minutes) || !(0.0..60.0).contains(&seconds)
+    {
         return None;
     }
     Some(hours * 3600.0 + minutes * 60.0 + seconds)
@@ -677,7 +678,15 @@ fn run_job(job: &ProxyJob, tx: &Sender<ProxyEvent>) {
     } else {
         job.encoder.clone()
     };
-    let mut result = encode(job, &source, &part_path, &scale, &encoder, probe.duration_s, tx);
+    let mut result = encode(
+        job,
+        &source,
+        &part_path,
+        &scale,
+        &encoder,
+        probe.duration_s,
+        tx,
+    );
 
     // Hardware encoders can fail on unusual drivers/inputs. Retry once with
     // the universal CPU encoder instead of failing the whole job.
@@ -685,7 +694,15 @@ fn run_job(job: &ProxyJob, tx: &Sender<ProxyEvent>) {
         log::warn!("proxy encode with {encoder} failed; retrying with libx264");
         let _ = std::fs::remove_file(&part_path);
         encoder = "libx264".into();
-        result = encode(job, &source, &part_path, &scale, &encoder, probe.duration_s, tx);
+        result = encode(
+            job,
+            &source,
+            &part_path,
+            &scale,
+            &encoder,
+            probe.duration_s,
+            tx,
+        );
     }
 
     if job.cancel.load(Ordering::Relaxed) {
@@ -726,6 +743,23 @@ fn run_job(job: &ProxyJob, tx: &Sender<ProxyEvent>) {
     }
 }
 
+/// Parses one line of `ffmpeg -progress pipe:1` output (`out_time_us=` or the
+/// historical `out_time_ms=`, both in microseconds) into a 0..=1 fraction of
+/// the video duration.
+fn parse_progress_fraction(line: &str, duration_s: f64) -> Option<f32> {
+    if !(duration_s.is_finite() && duration_s > 0.0) {
+        return None;
+    }
+    let raw = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    let micros = raw.trim().parse::<f64>().ok()?;
+    if !micros.is_finite() || micros < 0.0 {
+        return None;
+    }
+    Some((micros / 1_000_000.0 / duration_s).clamp(0.0, 1.0) as f32)
+}
+
 fn encode(
     job: &ProxyJob,
     source: &Path,
@@ -759,8 +793,18 @@ fn encode(
     match encoder {
         "h264_nvenc" => {
             cmd.args([
-                "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0",
-                "-profile:v", "high",
+                "-preset",
+                "p5",
+                "-tune",
+                "hq",
+                "-rc",
+                "vbr",
+                "-cq",
+                "21",
+                "-b:v",
+                "0",
+                "-profile:v",
+                "high",
             ]);
         }
         "h264_qsv" => {
@@ -804,23 +848,15 @@ fn encode(
         let Ok(line) = line else {
             break;
         };
-        let value = line
-            .strip_prefix("out_time_us=")
-            .or_else(|| line.strip_prefix("out_time_ms="));
-        if let Some(raw) = value {
-            if let Ok(micros) = raw.trim().parse::<f64>() {
-                if duration_s > 0.0 {
-                    let fraction =
-                        (micros / 1_000_000.0 / duration_s).clamp(0.0, 1.0) as f32;
-                    if fraction - last_emit >= 0.01 || fraction >= 1.0 {
-                        last_emit = fraction;
-                        let _ = tx.send(ProxyEvent::Progress {
-                            source: job.source.clone(),
-                            fraction,
-                        });
-                    }
-                }
-            }
+        let Some(fraction) = parse_progress_fraction(&line, duration_s) else {
+            continue;
+        };
+        if fraction - last_emit >= 0.01 || fraction >= 1.0 {
+            last_emit = fraction;
+            let _ = tx.send(ProxyEvent::Progress {
+                source: job.source.clone(),
+                fraction,
+            });
         }
     }
     if job.cancel.load(Ordering::Relaxed) {
@@ -885,6 +921,96 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         assert_eq!(back.source_size, 123);
         assert_eq!(back.source_modified_ms, 456);
         assert_eq!((back.width, back.height), (1920, 1080));
+    }
+
+    #[test]
+    fn parses_ffmpeg_progress_lines() {
+        assert_eq!(
+            parse_progress_fraction("out_time_us=5000000", 10.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            parse_progress_fraction("out_time_ms=2500000", 10.0),
+            Some(0.25)
+        );
+        // Values past the duration are clamped.
+        assert_eq!(
+            parse_progress_fraction("out_time_us=20000000", 10.0),
+            Some(1.0)
+        );
+        // Unparseable / non-timestamp lines are ignored.
+        assert_eq!(parse_progress_fraction("out_time_us=-5", 10.0), None);
+        assert_eq!(parse_progress_fraction("out_time_us=N/A", 10.0), None);
+        assert_eq!(parse_progress_fraction("progress=continue", 10.0), None);
+        assert_eq!(parse_progress_fraction("out_time_us=5000000", 0.0), None);
+        assert_eq!(
+            parse_progress_fraction("out_time_us=5000000", f64::NAN),
+            None
+        );
+    }
+
+    #[test]
+    fn cancelled_proxy_job_emits_cancelled_event() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let job = ProxyJob {
+            source: PathBuf::from("missing-source.mp4"),
+            ffmpeg: PathBuf::from("missing-ffmpeg.exe"),
+            encoder: String::new(),
+            cancel: Arc::new(AtomicBool::new(true)),
+        };
+        run_job(&job, &tx);
+        match rx.try_recv() {
+            Ok(ProxyEvent::Cancelled { source }) => {
+                assert_eq!(source, PathBuf::from("missing-source.mp4"));
+            }
+            _ => panic!("expected a Cancelled event"),
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn load_removes_orphaned_and_partial_proxy_files() {
+        let t = temp_store("orphans");
+        let mut store = ProxyStore::empty(t.dir.clone());
+        let (source, entry, proxy) = sample_entry(&t.dir, &t.sources, "valid");
+        store.insert(entry).unwrap();
+
+        // Orphan mp4, half-written partial and an unrelated file.
+        let orphan = t.dir.join("orphan.mp4");
+        let part = t.dir.join("half.mp4.part.mp4");
+        let other = t.dir.join("notes.txt");
+        std::fs::write(&orphan, b"x").unwrap();
+        std::fs::write(&part, b"y").unwrap();
+        std::fs::write(&other, b"z").unwrap();
+
+        // Add a stale index entry whose proxy file no longer exists.
+        let mut raw: BTreeMap<PathBuf, ProxyEntry> =
+            serde_json::from_str(&std::fs::read_to_string(t.dir.join("index.json")).unwrap())
+                .unwrap();
+        let (stale_source, stale_entry, stale_proxy) = sample_entry(&t.dir, &t.sources, "stale");
+        std::fs::remove_file(&stale_proxy).unwrap();
+        raw.insert(stale_source.clone(), stale_entry);
+        std::fs::write(
+            t.dir.join("index.json"),
+            serde_json::to_string_pretty(&raw).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = ProxyStore::load_from(&t.dir);
+        assert!(loaded.contains(&source));
+        assert_eq!(loaded.len(), 1);
+        assert!(proxy.exists());
+        assert!(!orphan.exists(), "orphan proxies must be removed");
+        assert!(!part.exists(), "partial proxies must be removed");
+        assert!(other.exists(), "unrelated cache files must be kept");
+
+        // The pruned index was persisted without the stale entry.
+        let saved: BTreeMap<PathBuf, ProxyEntry> =
+            serde_json::from_str(&std::fs::read_to_string(t.dir.join("index.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved.contains_key(&source));
+        assert!(!saved.contains_key(&stale_source));
     }
 
     #[test]
@@ -958,7 +1084,10 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         let path = t.store.insert(entry).unwrap();
         assert_eq!(path, proxy);
         assert!(t.store.contains(&source));
-        assert_eq!(t.store.proxy_path(&source).as_deref(), Some(proxy.as_path()));
+        assert_eq!(
+            t.store.proxy_path(&source).as_deref(),
+            Some(proxy.as_path())
+        );
         assert_eq!(t.store.len(), 1);
         assert_eq!(t.store.total_bytes(), proxy_size);
 
@@ -986,8 +1115,7 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         assert_eq!(t.store.len(), 2);
         assert_eq!(
             t.store.total_bytes(),
-            std::fs::metadata(&proxy_a).unwrap().len()
-                + std::fs::metadata(&proxy_b).unwrap().len()
+            std::fs::metadata(&proxy_a).unwrap().len() + std::fs::metadata(&proxy_b).unwrap().len()
         );
 
         // Hot path is cached: changing the source is not noticed until

@@ -1,16 +1,16 @@
-﻿//! Library scanning.
+//! Library scanning.
 
 pub mod thumbs;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Sender;
 use walkdir::WalkDir;
 
-use crate::config::{is_supported_media, MediaKind};
+use crate::config::{MediaKind, is_supported_media};
 use crate::util;
 
 #[derive(Clone, Debug)]
@@ -37,11 +37,7 @@ impl MediaItem {
         folder: String,
         thumb_key: String,
     ) -> Self {
-        let search_key = format!(
-            "{}\n{}",
-            name.to_lowercase(),
-            folder.to_lowercase()
-        );
+        let search_key = format!("{}\n{}", name.to_lowercase(), folder.to_lowercase());
         Self {
             path,
             name,
@@ -174,7 +170,7 @@ fn scan(
             ));
 
             visited += 1;
-            if visited % 250 == 0 {
+            if visited.is_multiple_of(250) {
                 let _ = tx.send(ScanEvent::Progress { seq });
             }
             if items.len() >= MAX_ITEMS {
@@ -221,4 +217,3 @@ pub fn item_for(path: &Path) -> Option<MediaItem> {
         util::file_cache_key(path, metadata.len(), modified_ms),
     ))
 }
-

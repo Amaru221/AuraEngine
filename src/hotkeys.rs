@@ -24,8 +24,16 @@ pub struct Hotkeys {
 pub const SHORTCUTS: [(&str, &str, HotkeyAction); 5] = [
     ("Ctrl + Alt + W", "Quick switcher", HotkeyAction::Switcher),
     ("Ctrl + Alt + Right", "Next wallpaper", HotkeyAction::Next),
-    ("Ctrl + Alt + Left", "Previous wallpaper", HotkeyAction::Prev),
-    ("Ctrl + Alt + Space", "Pause / resume", HotkeyAction::TogglePause),
+    (
+        "Ctrl + Alt + Left",
+        "Previous wallpaper",
+        HotkeyAction::Prev,
+    ),
+    (
+        "Ctrl + Alt + Space",
+        "Pause / resume",
+        HotkeyAction::TogglePause,
+    ),
     ("Ctrl + Alt + S", "Stop wallpaper", HotkeyAction::Stop),
 ];
 
@@ -104,5 +112,3 @@ pub fn poll(hotkeys: &Hotkeys) -> Vec<HotkeyAction> {
     }
     actions
 }
-
-

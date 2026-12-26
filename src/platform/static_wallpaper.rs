@@ -2,15 +2,15 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
-use windows::core::PCWSTR;
+use anyhow::{Context, Result, anyhow};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::UI::Shell::{
-    DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL,
-    DWPOS_FIT, DWPOS_STRETCH,
+    DESKTOP_WALLPAPER_POSITION, DWPOS_CENTER, DWPOS_FILL, DWPOS_FIT, DWPOS_STRETCH,
+    DesktopWallpaper, IDesktopWallpaper,
 };
+use windows::core::PCWSTR;
 
 use crate::config::Scaling;
 use crate::platform::win::{self, MonitorInfo};
@@ -79,10 +79,9 @@ fn apply(
             if i < count as usize {
                 match unsafe { dw.GetMonitorDevicePathAt(i as u32) } {
                     Ok(path) => {
-                        log::info!(
-                            "  monitor device path: {}",
-                            unsafe { crate::util::from_wide_ptr(path.0) }
-                        );
+                        log::info!("  monitor device path: {}", unsafe {
+                            crate::util::from_wide_ptr(path.0)
+                        });
                         Some(path)
                     }
                     Err(err) => {
@@ -245,10 +244,10 @@ pub fn snapshot() -> Vec<(usize, String)> {
     let count = monitor_count();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        if let Ok(path) = get_wallpaper(Some(i)) {
-            if !path.is_empty() {
-                out.push((i, path));
-            }
+        if let Ok(path) = get_wallpaper(Some(i))
+            && !path.is_empty()
+        {
+            out.push((i, path));
         }
     }
     out

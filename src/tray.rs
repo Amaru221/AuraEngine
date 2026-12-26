@@ -110,17 +110,18 @@ impl Tray {
             return;
         }
 
-        self.toggle
-            .set_text(if state.paused { strings.tray_resume } else { strings.tray_pause });
+        self.toggle.set_text(if state.paused {
+            strings.tray_resume
+        } else {
+            strings.tray_pause
+        });
         self.toggle.set_enabled(state.running);
         self.stop.set_enabled(state.running);
         self.next.set_enabled(state.library);
         self.prev.set_enabled(state.library);
         self.switcher.set_enabled(state.library);
 
-        let _ = self
-            .icon
-            .set_tooltip(Some(tooltip(strings, state.paused)));
+        let _ = self.icon.set_tooltip(Some(tooltip(strings, state.paused)));
 
         self.state = Some(state);
     }
@@ -145,15 +146,17 @@ fn start_forwarder() -> &'static Receiver<TrayAction> {
         let (tx, rx) = crossbeam_channel::unbounded();
         let _ = std::thread::Builder::new()
             .name("aura-tray-events".into())
-            .spawn(move || loop {
-                for action in drain_raw() {
-                    let _ = tx.send(action);
-                    // The UI loop may be asleep while the window is parked. A
-                    // real resize wakes winit/eframe even when the parked
-                    // window stops receiving WM_PAINT.
-                    win::wake_main_window();
+            .spawn(move || {
+                loop {
+                    for action in drain_raw() {
+                        let _ = tx.send(action);
+                        // The UI loop may be asleep while the window is parked. A
+                        // real resize wakes winit/eframe even when the parked
+                        // window stops receiving WM_PAINT.
+                        win::wake_main_window();
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                std::thread::sleep(Duration::from_millis(50));
             });
         rx
     })
@@ -221,10 +224,10 @@ pub fn icon_rgba() -> Vec<u8> {
             let t = (y as f32 / size as f32).clamp(0.0, 1.0);
             let r = (122.0 + (187.0 - 122.0) * t) as u8;
             let g = (162.0 + (154.0 - 162.0) * t) as u8;
-            let b = (247.0 + (247.0 - 247.0) * t) as u8;
+            let b = 247u8;
 
             // White play triangle.
-            let in_triangle = x >= 11 && x <= 23 && {
+            let in_triangle = (11..=23).contains(&x) && {
                 let half = (23 - x) as f32 * 0.62;
                 (y as f32) >= 16.0 - half && (y as f32) <= 16.0 + half
             };

@@ -156,8 +156,8 @@ impl AuraApp {
                                         {
                                             self.install_update();
                                         }
-                                    } else if update.setup_url.is_some() && installed_layout {
-                                        if super::primary_button(
+                                    } else if update.setup_url.is_some() && installed_layout
+                                        && super::primary_button(
                                             ui,
                                             self.strings.update_download,
                                         )
@@ -165,7 +165,6 @@ impl AuraApp {
                                         {
                                             self.start_update_download(ui.ctx().clone());
                                         }
-                                    }
                                     if ui.button(self.strings.update_view_release).clicked() {
                                         crate::util::open_url(&update.page_url);
                                     }

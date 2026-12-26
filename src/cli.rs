@@ -89,7 +89,9 @@ pub fn run(args: &[String]) {
 
     match first {
         "--help" | "-h" | "help" => print_help(),
-        "--version" | "-V" => util::console_out(&format!("Aura Engine {}", env!("CARGO_PKG_VERSION"))),
+        "--version" | "-V" => {
+            util::console_out(&format!("Aura Engine {}", env!("CARGO_PKG_VERSION")))
+        }
         "status" => print_status(),
         "doctor" => print_doctor(),
         "install-mpv" => install_mpv(),
@@ -250,12 +252,12 @@ fn install_mpv() {
         match event {
             InstallEvent::Stage(stage) => util::console_out(&installer::stage_text(&stage)),
             InstallEvent::Progress { downloaded, total } => {
-                if total > 0 {
-                    let percent = downloaded * 100 / total;
-                    if percent != last_percent && percent % 5 == 0 {
-                        util::console_out(&format!("  {percent}%"));
-                        last_percent = percent;
-                    }
+                if let Some(percent) = downloaded.saturating_mul(100).checked_div(total)
+                    && percent != last_percent
+                    && percent % 5 == 0
+                {
+                    util::console_out(&format!("  {percent}%"));
+                    last_percent = percent;
                 }
             }
             InstallEvent::Done(path) => {
@@ -281,12 +283,12 @@ fn install_ffmpeg() {
         match event {
             InstallEvent::Stage(stage) => util::console_out(&installer::stage_text(&stage)),
             InstallEvent::Progress { downloaded, total } => {
-                if total > 0 {
-                    let percent = downloaded * 100 / total;
-                    if percent != last_percent && percent % 10 == 0 {
-                        util::console_out(&format!("  {percent}%"));
-                        last_percent = percent;
-                    }
+                if let Some(percent) = downloaded.saturating_mul(100).checked_div(total)
+                    && percent != last_percent
+                    && percent % 10 == 0
+                {
+                    util::console_out(&format!("  {percent}%"));
+                    last_percent = percent;
                 }
             }
             InstallEvent::Done(path) => {
@@ -373,7 +375,11 @@ fn print_doctor() {
     ));
     report.push_str(&format!(
         "Autostart: {}\nMonitors: {}\nDesktop wallpaper API monitors: {}\n",
-        if win::autostart_enabled() { "enabled" } else { "disabled" },
+        if win::autostart_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        },
         monitors.len(),
         static_wallpaper::monitor_count()
     ));
@@ -390,7 +396,11 @@ fn print_doctor() {
             monitor.rect.width(),
             monitor.rect.height(),
             monitor.dpi,
-            if monitor.primary { "primary" } else { "secondary" },
+            if monitor.primary {
+                "primary"
+            } else {
+                "secondary"
+            },
             identity
         ));
     }

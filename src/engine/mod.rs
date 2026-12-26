@@ -1,10 +1,10 @@
-﻿pub mod installer;
+pub mod installer;
 pub mod mpv;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 use crate::config::{Config, MediaKind, ParentMode, Scaling, VideoQuality};
 use crate::platform::host::WallpaperHosts;
@@ -70,8 +70,7 @@ impl PauseOverrides {
         if paused_user {
             return true;
         }
-        let battery =
-            env.battery && !self.battery && !self.battery_monitors.contains(monitor);
+        let battery = env.battery && !self.battery && !self.battery_monitors.contains(monitor);
         let per_monitor = env.per_monitor_active_for(monitor) && !self.monitors.contains(monitor);
         battery || per_monitor
     }
@@ -196,11 +195,9 @@ impl Engine {
             .iter()
             .filter(|monitor| {
                 self.instances.contains_key(&monitor.key)
-                    || cfg
-                        .assignment_for(&monitor.key)
-                        .is_some_and(|assignment| {
-                            assignment.kind == MediaKind::Video && assignment.path.exists()
-                        })
+                    || cfg.assignment_for(&monitor.key).is_some_and(|assignment| {
+                        assignment.kind == MediaKind::Video && assignment.path.exists()
+                    })
             })
             .map(|monitor| monitor.key.clone())
             .collect();
@@ -251,6 +248,7 @@ impl Engine {
         changed
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_video(
         &mut self,
         key: &str,
@@ -336,7 +334,9 @@ impl Engine {
 
     /// File currently played by the mpv instance of `key` (source or proxy).
     pub fn playback_path(&self, key: &str) -> Option<PathBuf> {
-        self.instances.get(key).map(|instance| instance.playback_path.clone())
+        self.instances
+            .get(key)
+            .map(|instance| instance.playback_path.clone())
     }
 
     /// Swaps the played file of an already running screen without restarting
@@ -482,9 +482,8 @@ impl Engine {
         let mut running = 0usize;
         let mut all_paused = true;
         for (key, instance) in self.instances.iter_mut() {
-            let paused = paused_user
-                || paused_monitors.contains(key)
-                || overrides.paused(env, key, false);
+            let paused =
+                paused_user || paused_monitors.contains(key) || overrides.paused(env, key, false);
             if force {
                 instance.set_paused_force(paused);
             } else {

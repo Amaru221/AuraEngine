@@ -1,4 +1,4 @@
-﻿//! Persistent user configuration.
+//! Persistent user configuration.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,7 +65,12 @@ pub enum Scaling {
 
 impl Scaling {
     pub fn all() -> [Scaling; 4] {
-        [Scaling::Fit, Scaling::Fill, Scaling::Stretch, Scaling::Center]
+        [
+            Scaling::Fit,
+            Scaling::Fill,
+            Scaling::Stretch,
+            Scaling::Center,
+        ]
     }
 
     /// mpv properties used to reproduce this scaling mode.
@@ -109,7 +114,11 @@ pub enum VideoQuality {
 
 impl VideoQuality {
     pub fn all() -> [VideoQuality; 3] {
-        [VideoQuality::High, VideoQuality::Balanced, VideoQuality::Low]
+        [
+            VideoQuality::High,
+            VideoQuality::Balanced,
+            VideoQuality::Low,
+        ]
     }
 
     /// mpv properties applied to every video wallpaper for this profile.
@@ -183,9 +192,10 @@ pub enum MediaKind {
 
 impl MediaKind {
     pub fn is_video_path(path: &Path) -> bool {
-        video_extensions()
-            .iter()
-            .any(|ext| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
+        video_extensions().iter().any(|ext| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
     }
 
     pub fn from_path(path: &Path) -> Self {
@@ -396,10 +406,8 @@ impl Config {
             }
             Err(err) => {
                 log::warn!("invalid config ({err}); backing up and starting fresh");
-                let backup = util::config_root().join(format!(
-                    "config.corrupt-{}.json",
-                    util::now_ms()
-                ));
+                let backup =
+                    util::config_root().join(format!("config.corrupt-{}.json", util::now_ms()));
                 let _ = std::fs::rename(&path, backup);
                 Self::default()
             }
@@ -425,7 +433,8 @@ impl Config {
         }
         self.favorites.sort();
         self.favorites.dedup();
-        self.assignments.retain(|_, a| !a.path.as_os_str().is_empty());
+        self.assignments
+            .retain(|_, a| !a.path.as_os_str().is_empty());
         let originals = self.originals.clone();
         self.original_scalings
             .retain(|key, _| originals.contains_key(key));
@@ -437,18 +446,16 @@ impl Config {
         if self.assignments.contains_key(&monitor.key) {
             return Some(monitor.key.clone());
         }
-        if !monitor.id.is_empty() {
-            if let Some((key, _)) = self.assignments.iter().find(|(key, assignment)| {
+        if !monitor.id.is_empty()
+            && let Some((key, _)) = self.assignments.iter().find(|(key, assignment)| {
                 key.as_str() != "*"
                     && !assignment.monitor_id.is_empty()
                     && assignment.monitor_id.eq_ignore_ascii_case(&monitor.id)
-            }) {
-                return Some(key.clone());
-            }
+            })
+        {
+            return Some(key.clone());
         }
-        self.assignments
-            .contains_key("*")
-            .then(|| "*".to_string())
+        self.assignments.contains_key("*").then(|| "*".to_string())
     }
 
     pub fn save(&self) -> Result<()> {
@@ -497,11 +504,11 @@ impl Config {
             if monitor.id.is_empty() {
                 continue;
             }
-            if let Some(assignment) = self.assignments.get_mut(&monitor.key) {
-                if assignment.monitor_id.is_empty() {
-                    assignment.monitor_id = monitor.id.clone();
-                    changed = true;
-                }
+            if let Some(assignment) = self.assignments.get_mut(&monitor.key)
+                && assignment.monitor_id.is_empty()
+            {
+                assignment.monitor_id = monitor.id.clone();
+                changed = true;
             }
         }
 
@@ -605,14 +612,18 @@ mod tests {
 
     #[test]
     fn scaling_maps_to_mpv() {
-        assert!(Scaling::Fill
-            .mpv_properties()
-            .iter()
-            .any(|(k, v)| *k == "panscan" && *v == "1.0"));
-        assert!(Scaling::Stretch
-            .mpv_properties()
-            .iter()
-            .any(|(k, v)| *k == "keepaspect" && *v == "no"));
+        assert!(
+            Scaling::Fill
+                .mpv_properties()
+                .iter()
+                .any(|(k, v)| *k == "panscan" && *v == "1.0")
+        );
+        assert!(
+            Scaling::Stretch
+                .mpv_properties()
+                .iter()
+                .any(|(k, v)| *k == "keepaspect" && *v == "no")
+        );
     }
 
     #[test]
@@ -725,8 +736,7 @@ mod tests {
         let mut cfg = Config::default();
         let mut video = Assignment::new(PathBuf::from("C:/v.mp4"), Scaling::Fill);
         video.monitor_id = LG.to_string();
-        cfg.assignments
-            .insert(r"\\.\DISPLAY1".to_string(), video);
+        cfg.assignments.insert(r"\\.\DISPLAY1".to_string(), video);
         cfg.originals
             .insert(r"\\.\DISPLAY1".to_string(), "C:/old.jpg".to_string());
 
@@ -805,12 +815,10 @@ mod tests {
         let mut cfg = Config::default();
         let mut away = Assignment::new(PathBuf::from("C:/away.jpg"), Scaling::Fill);
         away.monitor_id = MSI.to_string();
-        cfg.assignments
-            .insert(r"\\.\DISPLAY2".to_string(), away);
+        cfg.assignments.insert(r"\\.\DISPLAY2".to_string(), away);
 
         let monitors = vec![monitor(r"\\.\DISPLAY6", LG)];
         assert!(!cfg.reconcile_monitors(&monitors));
         assert!(cfg.assignments.contains_key(r"\\.\DISPLAY2"));
     }
 }
-
