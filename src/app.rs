@@ -210,6 +210,12 @@ pub struct AuraApp {
     proxy_cancel: Option<Arc<AtomicBool>>,
     pub proxy_batch: Option<ProxyBatch>,
     pub confirm_clear_proxies: bool,
+    /// Window focus edge detector and throttle for re-checking whether ffmpeg
+    /// was installed (or removed) while Aura is running.
+    window_was_focused: bool,
+    last_ffmpeg_refresh: Instant,
+    /// Throttles the periodic proxy cache revalidation (external file changes).
+    last_proxy_revalidate: Instant,
 
     pub accent: Color32,
     /// Wallpaper accent extraction runs off the UI thread; `accent_seq`
@@ -585,6 +591,9 @@ impl AuraApp {
             proxy_cancel: None,
             proxy_batch: None,
             confirm_clear_proxies: false,
+            window_was_focused: false,
+            last_ffmpeg_refresh: Instant::now(),
+            last_proxy_revalidate: Instant::now(),
             accent: configured_accent,
             accent_tx,
             accent_rx,
@@ -1997,6 +2006,9 @@ impl AuraApp {
         if self.proxies.contains(source) {
             return ProxyUiState::Ready;
         }
+        if self.proxies.is_native(source) {
+            return ProxyUiState::Native;
+        }
         if let Some((active, fraction)) = &self.proxy_active {
             if active == source {
                 return ProxyUiState::Building(*fraction);
@@ -2036,6 +2048,10 @@ impl AuraApp {
         if self.proxies.contains(&source) || self.proxy_pending(&source) {
             return;
         }
+        if self.proxies.is_native(&source) {
+            self.info(self.strings.toast_proxy_skipped);
+            return;
+        }
         if !self.ensure_ffmpeg() {
             return;
         }
@@ -2059,7 +2075,10 @@ impl AuraApp {
             if item.kind != MediaKind::Video || !item.path.is_file() {
                 continue;
             }
-            if self.proxies.contains(&item.path) || self.proxy_pending(&item.path) {
+            if self.proxies.contains(&item.path)
+                || self.proxies.is_native(&item.path)
+                || self.proxy_pending(&item.path)
+            {
                 continue;
             }
             self.proxy_queue.push_back(item.path.clone());
@@ -2230,11 +2249,16 @@ impl AuraApp {
                         self.finish_proxy_batch();
                     }
                 }
-                ProxyEvent::Skipped { source } => {
+                ProxyEvent::Skipped {
+                    source,
+                    width,
+                    height,
+                } => {
                     log::info!(
-                        "proxy skipped, source is already 1080p or smaller: {}",
+                        "proxy skipped, source is {width}x{height} (already 1080p or smaller): {}",
                         source.display()
                     );
+                    self.proxies.mark_native(&source, width, height);
                     let in_batch = self.proxy_batch.is_some();
                     if !in_batch {
                         self.info(self.strings.toast_proxy_skipped);
@@ -2515,6 +2539,17 @@ impl AuraApp {
         }
         self.last_tick = Instant::now();
 
+        // Low-frequency refresh of the cached proxy index: the per-frame UI
+        // path never touches the filesystem. If a proxy became invalid (source
+        // changed/deleted or proxy file removed), swap playback back to the
+        // original for the affected screens.
+        if self.last_proxy_revalidate.elapsed() > Duration::from_secs(2) {
+            self.last_proxy_revalidate = Instant::now();
+            if self.proxies.revalidate() {
+                self.sync_proxy_playback(None);
+            }
+        }
+
         // Engine::tick already enumerated the desktop; reuse that snapshot
         // instead of calling EnumDisplayMonitors a second time in this tick.
         let mut changed = self.engine.tick(&self.cfg);
@@ -2702,6 +2737,19 @@ impl eframe::App for AuraApp {
                 self.initial_action = None;
                 self.handle_command(&action);
             }
+        }
+
+        // Pick up an ffmpeg installed/removed after startup without restarting:
+        // re-check when the window regains focus or while Settings is open.
+        let focused = ctx
+            .input(|input| input.viewport().focused.unwrap_or(false));
+        let focus_gained = focused && !self.window_was_focused;
+        self.window_was_focused = focused;
+        if (focus_gained || self.nav == Nav::Settings)
+            && self.last_ffmpeg_refresh.elapsed() > Duration::from_millis(1500)
+        {
+            self.refresh_ffmpeg();
+            self.last_ffmpeg_refresh = Instant::now();
         }
 
         self.poll_ipc();

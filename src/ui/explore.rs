@@ -398,6 +398,7 @@ impl AuraApp {
             proxy_ready_label: "",
             proxy_queued_label: "",
             proxy_building_label: "",
+            proxy_native_label: "",
             proxy_tooltip: "",
         };
         let result = draw_card(ui, rect, &self.thumbs, &info);

@@ -45,10 +45,14 @@ pub struct MpvInstance {
     pub last_error: Option<String>,
 }
 
+/// Label of the frame-capping filter, so the live switch to "Unlimited" can
+/// remove it reliably (`vf remove fps` is a silent no-op in mpv).
+const FPS_FILTER_LABEL: &str = "@aura-fps";
+
 /// mpv `fps` video filter spec for a frame cap, or `None` when unlimited.
 /// The filter drops/duplicates frames so playback stays synced to audio.
 fn fps_filter(fps_limit: u32) -> Option<String> {
-    (fps_limit > 0).then(|| format!("fps={fps_limit}"))
+    (fps_limit > 0).then(|| format!("{FPS_FILTER_LABEL}:fps={fps_limit}"))
 }
 
 fn pipe_name(key: &str) -> String {
@@ -234,7 +238,9 @@ impl MpvInstance {
         match fps_filter(fps_limit) {
             // `vf set` replaces the whole chain; Aura never adds other filters.
             Some(filter) => self.send_command(json!(["vf", "set", filter])),
-            None => self.send_command(json!(["vf", "remove", "fps"])),
+            // The filter must be removed by its label: `vf remove fps` is
+            // accepted by mpv but leaves the filter active.
+            None => self.send_command(json!(["vf", "remove", FPS_FILTER_LABEL])),
         }
     }
 
@@ -530,8 +536,8 @@ mod tests {
     #[test]
     fn fps_filter_is_only_added_when_limited() {
         assert_eq!(fps_filter(0), None);
-        assert_eq!(fps_filter(30).as_deref(), Some("fps=30"));
-        assert_eq!(fps_filter(60).as_deref(), Some("fps=60"));
+        assert_eq!(fps_filter(30).as_deref(), Some("@aura-fps:fps=30"));
+        assert_eq!(fps_filter(60).as_deref(), Some("@aura-fps:fps=60"));
     }
 }
 

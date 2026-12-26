@@ -334,6 +334,7 @@ impl AuraApp {
             Some(ProxyUiState::Queued) => self.strings.proxy_tooltip_queued,
             Some(ProxyUiState::Building(_)) => self.strings.proxy_tooltip_building,
             Some(ProxyUiState::Ready) => self.strings.proxy_tooltip_ready,
+            Some(ProxyUiState::Native) => self.strings.proxy_tooltip_native,
             None => "",
         };
         let info = CardInfo {
@@ -363,6 +364,7 @@ impl AuraApp {
             proxy_ready_label: self.strings.proxy_badge,
             proxy_queued_label: self.strings.proxy_queued_chip,
             proxy_building_label: self.strings.proxy_building_chip,
+            proxy_native_label: self.strings.proxy_native_chip,
             proxy_tooltip,
         };
         let mut tooltip = format!("{}\n{}", item.name, crate::util::human_size(item.size));
@@ -484,6 +486,7 @@ pub struct CardInfo<'a> {
     pub proxy_ready_label: &'a str,
     pub proxy_queued_label: &'a str,
     pub proxy_building_label: &'a str,
+    pub proxy_native_label: &'a str,
     pub proxy_tooltip: &'a str,
 }
 
@@ -705,6 +708,7 @@ pub fn draw_card(
                 (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
             ),
             ProxyUiState::Ready => info.proxy_ready_label.to_string(),
+            ProxyUiState::Native => info.proxy_native_label.to_string(),
         };
         let text_w = ui
             .painter()
@@ -842,6 +846,7 @@ pub fn draw_card(
                 (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
             ),
             ProxyUiState::Ready => info.proxy_ready_label.to_string(),
+            ProxyUiState::Native => info.proxy_native_label.to_string(),
         };
         match state {
             ProxyUiState::Available => {
@@ -922,6 +927,20 @@ pub fn draw_card(
                     text,
                     font,
                     theme::contrast_on(info.accent),
+                );
+            }
+            ProxyUiState::Native => {
+                painter.rect_filled(
+                    *chip_rect,
+                    5,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 170),
+                );
+                painter.text(
+                    chip_rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    Color32::from_rgb(190, 205, 198),
                 );
             }
         }

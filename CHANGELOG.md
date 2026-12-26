@@ -2,18 +2,31 @@
 
 All notable changes to Aura Engine are documented here.
 
-## [1.3.0] - 2026-12-22
+## [1.4.1] - 2026-12-26
 
-### Added
+### Changed
 
-- Settings > Performance: configurable **frame rate limit** for animated
-  wallpapers (`fps_limit`: 0 = source rate, 24, 30 or 60 fps) and **video
-  scaling quality** (`video_quality`: high / balanced / low). High keeps the
-  previous mpv defaults (Lanczos); Balanced switches to bicubic; Low uses
-  bilinear and drops frames when the GPU falls behind. Changes apply live to
-  running wallpapers through mpv IPC and to new ones on start; existing
-  `config.json` files keep working with the previous defaults (unlimited FPS,
-  high quality).
+- Proxy cache lookups are now pure in-memory operations: valid proxy paths,
+  native-1080p marks and total cache size are cached instead of stat-ing files
+  for every visible card on every repaint. A low-frequency revalidation (every
+  2 s) drops entries whose source changed or whose proxy file disappeared,
+  deletes stale proxies and swaps playback back to the original when needed;
+  index loads prune invalid entries and writes stay atomic.
+
+### Fixed
+
+- Switching the wallpaper FPS limit back to "Unlimited" now removes the mpv
+  `fps` filter live: the filter is labeled (`@aura-fps`) so `vf remove` actually
+  clears it, instead of the previous silent no-op.
+- Corrected mixed-language strings in English and Spanish (French labels in
+  Settings) plus missing accents and typos across Spanish and French, and
+  pointed the ffmpeg-missing toast to the 1080p proxy section.
+- Videos that are already 1080p or smaller are remembered in the proxy cache
+  (`native.json`) and shown as "1080p nativo" on their card instead of offering
+  `+ Proxy 1080p` again; the library batch skips them as well.
+- ffmpeg availability and encoder are re-checked when Settings opens or the
+  window regains focus, so an ffmpeg installed after startup is detected
+  without restarting Aura.
 
 ## [1.4.0] - 2026-12-22
 
@@ -30,6 +43,19 @@ All notable changes to Aura Engine are documented here.
   or downloads a portable build (~35 MB) on request, picks NVENC/QSV/AMF when
   available (libx264 fallback), and hot-swaps running wallpapers to the proxy
   via mpv IPC. New CLI commands: `proxy <file>`, `proxy-all`, `proxies-clear`.
+
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- Settings > Performance: configurable **frame rate limit** for animated
+  wallpapers (`fps_limit`: 0 = source rate, 24, 30 or 60 fps) and **video
+  scaling quality** (`video_quality`: high / balanced / low). High keeps the
+  previous mpv defaults (Lanczos); Balanced switches to bicubic; Low uses
+  bilinear and drops frames when the GPU falls behind. Changes apply live to
+  running wallpapers through mpv IPC and to new ones on start; existing
+  `config.json` files keep working with the previous defaults (unlimited FPS,
+  high quality).
 
 ## [1.2.0] - 2026-12-22
 

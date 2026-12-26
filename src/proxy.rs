@@ -9,7 +9,7 @@
 //! mpv decodes far fewer pixels from a 1080p file than from a 4K one, which is
 //! where most of the live wallpaper GPU usage comes from on 1080p screens.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,10 +49,39 @@ pub struct ProxyEntry {
     pub created_at_ms: u128,
 }
 
-/// Persistent index of generated proxies.
-#[derive(Clone, Debug, Default)]
+/// A source that was probed and is already 1920x1080 or smaller, so it never
+/// needs a proxy. Remembered so the card does not keep offering the action.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NativeEntry {
+    pub source_size: u64,
+    pub source_modified_ms: u128,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Persistent index of generated proxies and known native-1080p sources.
+///
+/// Valid proxy paths, valid native marks and the total cache size are kept in
+/// memory so the UI hot path (every visible card, every repaint) performs no
+/// filesystem I/O. `revalidate()` refreshes those caches periodically and on
+/// demand (after external changes).
+#[derive(Clone, Debug)]
 pub struct ProxyStore {
+    root: PathBuf,
     entries: BTreeMap<PathBuf, ProxyEntry>,
+    native: BTreeMap<PathBuf, NativeEntry>,
+    /// Resolved absolute proxy path per valid source.
+    proxy_paths: HashMap<PathBuf, PathBuf>,
+    /// Valid native-1080p marks (source still matches its fingerprint).
+    native_valid: HashSet<PathBuf>,
+    /// Cached sum of proxy file sizes.
+    total_bytes: u64,
+}
+
+impl Default for ProxyStore {
+    fn default() -> Self {
+        Self::empty(Self::dir())
+    }
 }
 
 impl ProxyStore {
@@ -60,8 +89,23 @@ impl ProxyStore {
         util::cache_root().join("proxies")
     }
 
-    fn index_path() -> PathBuf {
-        Self::dir().join("index.json")
+    fn empty(root: PathBuf) -> Self {
+        Self {
+            root,
+            entries: BTreeMap::new(),
+            native: BTreeMap::new(),
+            proxy_paths: HashMap::new(),
+            native_valid: HashSet::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.root.join("index.json")
+    }
+
+    fn native_path(&self) -> PathBuf {
+        self.root.join("native.json")
     }
 
     /// File name for a proxy; tied to the source identity so a changed or
@@ -80,42 +124,78 @@ impl ProxyStore {
     }
 
     pub fn load() -> Self {
-        let mut store = Self::default();
-        if let Ok(raw) = std::fs::read_to_string(Self::index_path()) {
+        Self::load_from(&Self::dir())
+    }
+
+    fn load_from(root: &Path) -> Self {
+        let mut store = Self::empty(root.to_path_buf());
+        let mut pruned = false;
+        if let Ok(raw) = std::fs::read_to_string(store.index_path()) {
             match serde_json::from_str::<BTreeMap<PathBuf, ProxyEntry>>(&raw) {
                 Ok(entries) => {
                     for (key, entry) in entries {
-                        if entry.source == key && store.entry_valid(&entry) {
+                        let size = (entry.source == key)
+                            .then(|| Self::proxy_file_size(&store.root, &entry))
+                            .flatten();
+                        if let Some(size) = size {
+                            store.total_bytes += size;
+                            store
+                                .proxy_paths
+                                .insert(key.clone(), store.root.join(&entry.file));
                             store.entries.insert(key, entry);
+                        } else {
+                            pruned = true;
                         }
                     }
                 }
-                Err(err) => log::warn!("invalid proxy index ({err}); rebuilding"),
+                Err(err) => {
+                    log::warn!("invalid proxy index ({err}); rebuilding");
+                    pruned = true;
+                }
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(store.native_path()) {
+            match serde_json::from_str::<BTreeMap<PathBuf, NativeEntry>>(&raw) {
+                Ok(native) => {
+                    for (key, entry) in native {
+                        if Self::native_matches(&key, &entry) {
+                            store.native_valid.insert(key.clone());
+                            store.native.insert(key, entry);
+                        } else {
+                            pruned = true;
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::warn!("invalid native-1080p index ({err}); rebuilding");
+                    pruned = true;
+                }
             }
         }
         store.cleanup_leftovers();
+        if pruned {
+            let _ = store.save();
+        }
         store
     }
 
     pub fn save(&self) -> Result<()> {
-        let dir = Self::dir();
-        std::fs::create_dir_all(&dir).context("create proxy cache dir")?;
-        let json = serde_json::to_string_pretty(&self.entries).context("serialize proxy index")?;
-        let path = Self::index_path();
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).context("write proxy index")?;
-        std::fs::rename(&tmp, &path).context("replace proxy index")?;
+        std::fs::create_dir_all(&self.root).context("create proxy cache dir")?;
+        write_json(&self.index_path(), &self.entries)?;
+        write_json(&self.native_path(), &self.native)?;
         Ok(())
     }
 
     /// Removes half-written files and orphaned proxies not in the index.
     fn cleanup_leftovers(&self) {
-        let dir = Self::dir();
-        let Ok(read) = std::fs::read_dir(&dir) else {
+        let Ok(read) = std::fs::read_dir(&self.root) else {
             return;
         };
-        let known: std::collections::HashSet<&str> =
-            self.entries.values().map(|entry| entry.file.as_str()).collect();
+        let known: HashSet<&str> = self
+            .entries
+            .values()
+            .map(|entry| entry.file.as_str())
+            .collect();
         for entry in read.flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -131,52 +211,78 @@ impl ProxyStore {
         }
     }
 
-    fn entry_valid(&self, entry: &ProxyEntry) -> bool {
-        let proxy = Self::dir().join(&entry.file);
-        let Ok(meta) = std::fs::metadata(&proxy) else {
-            return false;
-        };
-        if meta.len() == 0 {
-            return false;
+    /// Size of the proxy file when both the proxy and the source fingerprint
+    /// are still valid.
+    fn proxy_file_size(root: &Path, entry: &ProxyEntry) -> Option<u64> {
+        let proxy_meta = std::fs::metadata(root.join(&entry.file)).ok()?;
+        if proxy_meta.len() == 0 {
+            return None;
         }
-        let Ok(source_meta) = std::fs::metadata(&entry.source) else {
-            return false;
-        };
-        source_meta.len() == entry.source_size
-            && util::modified_ms(&entry.source) == entry.source_modified_ms
+        let (size, modified_ms) = file_stamp(&entry.source)?;
+        (size == entry.source_size && modified_ms == entry.source_modified_ms)
+            .then_some(proxy_meta.len())
     }
 
-    pub fn entry_for(&self, source: &Path) -> Option<&ProxyEntry> {
-        self.entries
-            .get(source)
-            .filter(|entry| self.entry_valid(entry))
+    fn native_matches(source: &Path, entry: &NativeEntry) -> bool {
+        file_stamp(source)
+            .is_some_and(|(size, ms)| size == entry.source_size && ms == entry.source_modified_ms)
     }
 
     /// Absolute path of the proxy for `source`, when it exists and matches.
+    /// Pure in-memory lookup; call `revalidate()` to refresh external changes.
     pub fn proxy_path(&self, source: &Path) -> Option<PathBuf> {
-        self.entry_for(source).map(|entry| Self::dir().join(&entry.file))
+        self.proxy_paths.get(source).cloned()
     }
 
     pub fn contains(&self, source: &Path) -> bool {
-        self.entry_for(source).is_some()
+        self.proxy_paths.contains_key(source)
+    }
+
+    /// True when `source` was probed and is already 1920x1080 or smaller.
+    pub fn is_native(&self, source: &Path) -> bool {
+        self.native_valid.contains(source)
+    }
+
+    /// Remembers that `source` does not need a proxy.
+    pub fn mark_native(&mut self, source: &Path, width: u32, height: u32) {
+        let Some((size, modified_ms)) = file_stamp(source) else {
+            return;
+        };
+        let entry = NativeEntry {
+            source_size: size,
+            source_modified_ms: modified_ms,
+            width,
+            height,
+        };
+        self.native.insert(source.to_path_buf(), entry);
+        self.native_valid.insert(source.to_path_buf());
+        if let Err(err) = self.save() {
+            log::warn!("save native-1080p index: {err:#}");
+        }
     }
 
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Cached total size of all valid proxies; no filesystem access.
     pub fn total_bytes(&self) -> u64 {
-        self.entries
-            .values()
-            .filter_map(|entry| std::fs::metadata(Self::dir().join(&entry.file)).ok())
-            .map(|meta| meta.len())
-            .sum()
+        self.total_bytes
     }
 
     /// Stores an entry, writes the index and returns the proxy path.
     pub fn insert(&mut self, entry: ProxyEntry) -> Result<PathBuf> {
-        let path = Self::dir().join(&entry.file);
+        let path = self.root.join(&entry.file);
+        let old_size = self
+            .proxy_paths
+            .get(&entry.source)
+            .and_then(|old| std::fs::metadata(old).ok())
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let new_size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        self.proxy_paths.insert(entry.source.clone(), path.clone());
         self.entries.insert(entry.source.clone(), entry);
+        self.total_bytes = self.total_bytes.saturating_sub(old_size) + new_size;
         self.save()?;
         Ok(path)
     }
@@ -186,7 +292,12 @@ impl ProxyStore {
         let Some(entry) = self.entries.remove(source) else {
             return false;
         };
-        remove_file_soon(Self::dir().join(&entry.file));
+        if let Some(path) = self.proxy_paths.remove(source) {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                self.total_bytes = self.total_bytes.saturating_sub(meta.len());
+            }
+        }
+        remove_file_soon(self.root.join(&entry.file));
         let _ = self.save();
         true
     }
@@ -195,12 +306,77 @@ impl ProxyStore {
     pub fn clear(&mut self) -> usize {
         let count = self.entries.len();
         for entry in self.entries.values() {
-            remove_file_soon(Self::dir().join(&entry.file));
+            remove_file_soon(self.root.join(&entry.file));
         }
         self.entries.clear();
+        self.proxy_paths.clear();
+        self.total_bytes = 0;
         let _ = self.save();
         count
     }
+
+    /// Re-checks every cached proxy/native mark against the filesystem. Drops
+    /// entries whose source changed/disappeared or whose proxy file is missing,
+    /// deletes stale proxy files and persists the pruned index. Returns true
+    /// when anything was invalidated. Intended to run periodically (low
+    /// frequency), never from the per-frame UI path.
+    pub fn revalidate(&mut self) -> bool {
+        let mut changed = false;
+        let previous_entries = std::mem::take(&mut self.entries);
+        self.proxy_paths.clear();
+        self.total_bytes = 0;
+        for (source, entry) in previous_entries {
+            if let Some(size) = Self::proxy_file_size(&self.root, &entry) {
+                self.total_bytes += size;
+                self.proxy_paths
+                    .insert(source.clone(), self.root.join(&entry.file));
+                self.entries.insert(source, entry);
+            } else {
+                log::info!(
+                    "proxy invalidated (source changed or proxy missing): {}",
+                    source.display()
+                );
+                remove_file_soon(self.root.join(&entry.file));
+                changed = true;
+            }
+        }
+        let previous_native = std::mem::take(&mut self.native);
+        self.native_valid.clear();
+        for (source, entry) in previous_native {
+            if Self::native_matches(&source, &entry) {
+                self.native_valid.insert(source.clone());
+                self.native.insert(source, entry);
+            } else {
+                log::info!("native-1080p mark invalidated: {}", source.display());
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save();
+        }
+        changed
+    }
+}
+
+/// Size and modification time (ms since epoch) of a file, in one metadata call.
+fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_ms = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    Some((meta.len(), modified_ms))
+}
+
+/// Writes a JSON index atomically (temp file + rename).
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let json = serde_json::to_string_pretty(value).context("serialize proxy index")?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).context("write proxy index")?;
+    std::fs::rename(&tmp, path).context("replace proxy index")?;
+    Ok(())
 }
 
 /// Removes a cache file, retrying briefly in the background if mpv still has
@@ -391,6 +567,8 @@ pub enum ProxyUiState {
     Queued,
     Building(f32),
     Ready,
+    /// Video is already 1080p or smaller; no proxy is needed.
+    Native,
 }
 
 pub enum ProxyEvent {
@@ -405,6 +583,8 @@ pub enum ProxyEvent {
     /// Source is already 1920x1080 or smaller.
     Skipped {
         source: PathBuf,
+        width: u32,
+        height: u32,
     },
     Cancelled {
         source: PathBuf,
@@ -471,7 +651,11 @@ fn run_job(job: &ProxyJob, tx: &Sender<ProxyEvent>) {
         if job.cancel.load(Ordering::Relaxed) {
             let _ = tx.send(ProxyEvent::Cancelled { source });
         } else {
-            let _ = tx.send(ProxyEvent::Skipped { source });
+            let _ = tx.send(ProxyEvent::Skipped {
+                source,
+                width: probe.width,
+                height: probe.height,
+            });
         }
         return;
     }
@@ -689,6 +873,21 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
     }
 
     #[test]
+    fn native_entries_roundtrip_json() {
+        let entry = NativeEntry {
+            source_size: 123,
+            source_modified_ms: 456,
+            width: 1920,
+            height: 1080,
+        };
+        let raw = serde_json::to_string(&entry).unwrap();
+        let back: NativeEntry = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.source_size, 123);
+        assert_eq!(back.source_modified_ms, 456);
+        assert_eq!((back.width, back.height), (1920, 1080));
+    }
+
+    #[test]
     fn proxy_names_are_stable_and_source_bound() {
         let a = ProxyStore::proxy_file_name(Path::new("C:/v/a.mp4"), 10, 100);
         let b = ProxyStore::proxy_file_name(Path::new("C:/v/a.mp4"), 10, 100);
@@ -696,5 +895,158 @@ Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert!(a.ends_with(".mp4"));
+    }
+
+    struct TempStore {
+        base: PathBuf,
+        dir: PathBuf,
+        sources: PathBuf,
+        store: ProxyStore,
+    }
+
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn temp_store(name: &str) -> TempStore {
+        let base = std::env::temp_dir().join(format!(
+            "aura-proxy-test-{name}-{}-{}",
+            std::process::id(),
+            util::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("proxies");
+        let sources = base.join("sources");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&sources).unwrap();
+        let store = ProxyStore::empty(dir.clone());
+        TempStore {
+            base,
+            dir,
+            sources,
+            store,
+        }
+    }
+
+    fn sample_entry(root: &Path, sources: &Path, name: &str) -> (PathBuf, ProxyEntry, PathBuf) {
+        let source = sources.join(format!("{name}.mp4"));
+        let proxy_name = format!("{name}.mp4");
+        let proxy = root.join(&proxy_name);
+        std::fs::write(&source, b"source-video-bytes").unwrap();
+        std::fs::write(&proxy, b"proxy-1080p-bytes").unwrap();
+        let (size, modified_ms) = file_stamp(&source).unwrap();
+        let entry = ProxyEntry {
+            source: source.clone(),
+            file: proxy_name,
+            source_size: size,
+            source_modified_ms: modified_ms,
+            width: 3840,
+            height: 2160,
+            encoder: "test".into(),
+            created_at_ms: 1,
+        };
+        (source, entry, proxy)
+    }
+
+    #[test]
+    fn store_insert_caches_and_roundtrips() {
+        let mut t = temp_store("roundtrip");
+        let (source, entry, proxy) = sample_entry(&t.dir, &t.sources, "a");
+        let proxy_size = std::fs::metadata(&proxy).unwrap().len();
+        let path = t.store.insert(entry).unwrap();
+        assert_eq!(path, proxy);
+        assert!(t.store.contains(&source));
+        assert_eq!(t.store.proxy_path(&source).as_deref(), Some(proxy.as_path()));
+        assert_eq!(t.store.len(), 1);
+        assert_eq!(t.store.total_bytes(), proxy_size);
+
+        let reloaded = ProxyStore::load_from(&t.dir);
+        assert!(reloaded.contains(&source));
+        assert_eq!(reloaded.total_bytes(), proxy_size);
+        assert_eq!(reloaded.len(), 1);
+
+        assert!(t.store.remove(&source));
+        assert!(!t.store.contains(&source));
+        assert_eq!(t.store.total_bytes(), 0);
+        assert_eq!(t.store.len(), 0);
+        assert!(!proxy.exists());
+        let reloaded = ProxyStore::load_from(&t.dir);
+        assert!(!reloaded.contains(&source));
+    }
+
+    #[test]
+    fn revalidate_drops_changed_sources_and_missing_proxies() {
+        let mut t = temp_store("revalidate");
+        let (source_a, entry_a, proxy_a) = sample_entry(&t.dir, &t.sources, "a");
+        let (source_b, entry_b, proxy_b) = sample_entry(&t.dir, &t.sources, "b");
+        t.store.insert(entry_a).unwrap();
+        t.store.insert(entry_b).unwrap();
+        assert_eq!(t.store.len(), 2);
+        assert_eq!(
+            t.store.total_bytes(),
+            std::fs::metadata(&proxy_a).unwrap().len()
+                + std::fs::metadata(&proxy_b).unwrap().len()
+        );
+
+        // Hot path is cached: changing the source is not noticed until
+        // revalidate(), and no filesystem read happens on every lookup.
+        std::fs::write(&source_a, b"source-video-bytes-mutated").unwrap();
+        assert!(t.store.contains(&source_a));
+
+        // External deletion of a proxy file is also caught by revalidate().
+        std::fs::remove_file(&proxy_b).unwrap();
+
+        assert!(t.store.revalidate());
+        assert!(!t.store.contains(&source_a));
+        assert!(!t.store.contains(&source_b));
+        assert_eq!(t.store.len(), 0);
+        assert_eq!(t.store.total_bytes(), 0);
+        assert!(!proxy_a.exists(), "stale proxy file must be cleaned up");
+        assert!(!t.store.revalidate(), "second pass has nothing to drop");
+        let reloaded = ProxyStore::load_from(&t.dir);
+        assert_eq!(reloaded.len(), 0);
+    }
+
+    #[test]
+    fn native_marks_persist_and_invalidate() {
+        let mut t = temp_store("native");
+        let source = t.sources.join("small.mp4");
+        std::fs::write(&source, b"small-video-bytes").unwrap();
+        t.store.mark_native(&source, 1920, 1080);
+        assert!(t.store.is_native(&source));
+
+        let mut reloaded = ProxyStore::load_from(&t.dir);
+        assert!(reloaded.is_native(&source));
+        assert_eq!(reloaded.len(), 0);
+
+        std::fs::write(&source, b"small-video-bytes-changed-size").unwrap();
+        assert!(reloaded.is_native(&source), "cached until revalidated");
+        assert!(reloaded.revalidate());
+        assert!(!reloaded.is_native(&source));
+        assert!(!ProxyStore::load_from(&t.dir).is_native(&source));
+    }
+
+    #[test]
+    fn clear_deletes_proxies_but_keeps_native_marks() {
+        let mut t = temp_store("clear");
+        let (_, entry_a, proxy_a) = sample_entry(&t.dir, &t.sources, "a");
+        let (_, entry_b, proxy_b) = sample_entry(&t.dir, &t.sources, "b");
+        t.store.insert(entry_a).unwrap();
+        t.store.insert(entry_b).unwrap();
+        let small = t.sources.join("small.mp4");
+        std::fs::write(&small, b"small").unwrap();
+        t.store.mark_native(&small, 1920, 1080);
+
+        assert_eq!(t.store.clear(), 2);
+        assert_eq!(t.store.len(), 0);
+        assert_eq!(t.store.total_bytes(), 0);
+        assert!(t.store.is_native(&small));
+        assert!(!proxy_a.exists());
+        assert!(!proxy_b.exists());
+        let reloaded = ProxyStore::load_from(&t.dir);
+        assert_eq!(reloaded.len(), 0);
+        assert!(reloaded.is_native(&small));
     }
 }
