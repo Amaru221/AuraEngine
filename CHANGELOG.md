@@ -6,7 +6,18 @@ All notable changes to Aura Engine are documented here.
 
 ### Changed
 
-- Test suite expanded to 72 tests: proxy-cache orphan/partial cleanup, ffmpeg
+- Proxy chip on media cards is clamped before the favorite button and
+  truncated with an ellipsis for long or translated labels, so it never
+  overlaps the kind badge or the heart.
+- Proxy cancellation polish: Settings shows a progress bar for individual jobs
+  too, switches the button/bar to "Cancelling..." immediately, and the
+  cancellation toast summarizes any completed batch work (created, skipped,
+  errors). Card tooltips mention how to cancel and reflect the cancelling
+  state.
+- The 1080p proxy settings block uses fixed-height buttons, dedicated progress
+  rows and a separate confirmation row, keeping alignment across languages and
+  at the minimum window size.
+- Test suite expanded to 74 tests: proxy-cache orphan/partial cleanup, ffmpeg
   progress-line parsing, proxy batch accounting/completion and cancelled proxy
   jobs, plus a release-metadata coherence test (SOURCE.txt, installer script,
   CHANGELOG and README must match `Cargo.toml`).

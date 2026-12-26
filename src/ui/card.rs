@@ -251,9 +251,11 @@ pub fn draw_card(
 
     // Proxy chip sits next to the kind badge: "+ Proxy 1080p" when available,
     // progress while building and a filled "PROXY 1080p" badge when ready.
-    let proxy_rect_and_response = info.proxy.map(|state| {
+    // It is clamped before the favorite button and truncated with an ellipsis
+    // when a translated label would not fit.
+    let proxy_chip = info.proxy.map(|state| {
         let font = FontId::proportional(10.5);
-        let text = match state {
+        let raw_text = match state {
             ProxyUiState::Available => format!("+ {}", info.proxy_label),
             ProxyUiState::Queued => info.proxy_queued_label.to_string(),
             ProxyUiState::Building(fraction) => format!(
@@ -264,16 +266,21 @@ pub fn draw_card(
             ProxyUiState::Ready => info.proxy_ready_label.to_string(),
             ProxyUiState::Native => info.proxy_native_label.to_string(),
         };
-        let text_w = ui
+        let raw_width = ui
             .painter()
-            .layout_no_wrap(text, font, Color32::WHITE)
+            .layout_no_wrap(raw_text.clone(), font.clone(), Color32::WHITE)
             .size()
             .x;
-        let width = (text_w + 14.0).max(24.0);
-        let rect = Rect::from_min_size(
-            egui::pos2(badge_rect.right() + 4.0, badge_rect.top()),
-            Vec2::new(width, 18.0),
-        );
+        let chip_left = badge_rect.right() + 4.0;
+        // Keep a 6 px gap before the favorite button circle.
+        let max_right = heart_rect.left() - 6.0;
+        let (rect, max_text_width) =
+            proxy_chip_geometry(chip_left, badge_rect.top(), max_right, raw_width);
+        let text = if raw_width > max_text_width + 0.5 {
+            truncate_to_width(ui.painter(), &raw_text, &font, max_text_width)
+        } else {
+            raw_text
+        };
         let actionable = matches!(state, ProxyUiState::Available | ProxyUiState::Ready);
         let response = actions_enabled.then(|| {
             let response = ui.interact(
@@ -295,16 +302,14 @@ pub fn draw_card(
                 response
             }
         });
-        (rect, state, response)
+        (rect, state, response, text)
     });
-    let proxy_clicked = proxy_rect_and_response
-        .as_ref()
-        .is_some_and(|(_, state, response)| {
-            matches!(state, ProxyUiState::Available | ProxyUiState::Ready)
-                && response
-                    .as_ref()
-                    .is_some_and(|response| super::activated(ui, response))
-        });
+    let proxy_clicked = proxy_chip.as_ref().is_some_and(|(_, state, response, _)| {
+        matches!(state, ProxyUiState::Available | ProxyUiState::Ready)
+            && response
+                .as_ref()
+                .is_some_and(|response| super::activated(ui, response))
+    });
 
     let painter = ui.painter();
     let radius = CARD_RADIUS as u8;
@@ -390,23 +395,12 @@ pub fn draw_card(
         },
     );
 
-    if let Some((chip_rect, state, response)) = &proxy_rect_and_response {
+    if let Some((chip_rect, state, response, text)) = &proxy_chip {
         let hovered = response.as_ref().is_some_and(|response| response.hovered());
         let focused = response
             .as_ref()
             .is_some_and(|response| response.has_focus());
         let font = FontId::proportional(10.5);
-        let text = match state {
-            ProxyUiState::Available => format!("+ {}", info.proxy_label),
-            ProxyUiState::Queued => info.proxy_queued_label.to_string(),
-            ProxyUiState::Building(fraction) => format!(
-                "{} {}%",
-                info.proxy_building_label,
-                (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
-            ),
-            ProxyUiState::Ready => info.proxy_ready_label.to_string(),
-            ProxyUiState::Native => info.proxy_native_label.to_string(),
-        };
         match state {
             ProxyUiState::Available => {
                 painter.rect_filled(
@@ -832,4 +826,48 @@ pub fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Geometry of the proxy chip: starts right of the kind badge, never extends
+/// past `max_right` (set before the favorite button) and reports the width
+/// available for its label so it can be truncated with an ellipsis.
+fn proxy_chip_geometry(chip_left: f32, top: f32, max_right: f32, text_width: f32) -> (Rect, f32) {
+    let max_width = (max_right - chip_left).max(24.0);
+    let width = (text_width + 14.0).max(24.0).min(max_width);
+    let max_text_width = (width - 14.0).max(0.0);
+    let rect = Rect::from_min_size(egui::pos2(chip_left, top), Vec2::new(width, 18.0));
+    (rect, max_text_width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proxy_chip_geometry;
+
+    #[test]
+    fn proxy_chip_stays_between_kind_badge_and_favorite() {
+        let chip_left = 70.0;
+        let max_right = 191.0;
+        let (rect, max_text) = proxy_chip_geometry(chip_left, 8.0, max_right, 40.0);
+        assert_eq!(rect.left(), chip_left);
+        assert_eq!(rect.width(), 54.0);
+        assert_eq!(rect.height(), 18.0);
+        assert!(rect.right() <= max_right);
+        assert_eq!(max_text, 40.0);
+    }
+
+    #[test]
+    fn proxy_chip_is_clamped_and_truncatable_for_long_labels() {
+        let chip_left = 96.0;
+        let max_right = 191.0;
+        let (rect, max_text) = proxy_chip_geometry(chip_left, 8.0, max_right, 500.0);
+        assert_eq!(rect.left(), chip_left);
+        assert_eq!(rect.right(), max_right);
+        assert_eq!(rect.width(), 95.0);
+        assert_eq!(max_text, 81.0);
+
+        // Even in a tiny slot the chip keeps a usable minimum width.
+        let (rect, max_text) = proxy_chip_geometry(180.0, 8.0, 191.0, 50.0);
+        assert_eq!(rect.width(), 24.0);
+        assert_eq!(max_text, 10.0);
+    }
 }

@@ -690,13 +690,15 @@ impl AuraApp {
                     && ui
                         .add_enabled(
                             !self.ffmpeg_installing,
-                            egui::Button::new(self.strings.proxy_download_ffmpeg),
+                            proxy_action_button(self.strings.proxy_download_ffmpeg),
                         )
                         .clicked()
                 {
                     self.start_ffmpeg_install();
                 }
-                if ui.button(self.strings.proxy_choose_ffmpeg).clicked()
+                if ui
+                    .add(proxy_action_button(self.strings.proxy_choose_ffmpeg))
+                    .clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("ffmpeg", &["exe"])
                         .pick_file()
@@ -705,60 +707,98 @@ impl AuraApp {
                     self.refresh_ffmpeg();
                     self.mark_dirty();
                 }
-                if self.ffmpeg_installing {
-                    ui.add(
-                        egui::ProgressBar::new(if self.ffmpeg_install_progress.1 > 0 {
-                            self.ffmpeg_install_progress.0 as f32
-                                / self.ffmpeg_install_progress.1 as f32
-                        } else {
-                            0.0
-                        })
-                        .desired_width(190.0)
-                        .text(self.ffmpeg_install_stage.clone()),
-                    );
-                }
             });
+            if self.ffmpeg_installing {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(if self.ffmpeg_install_progress.1 > 0 {
+                        self.ffmpeg_install_progress.0 as f32
+                            / self.ffmpeg_install_progress.1 as f32
+                    } else {
+                        0.0
+                    })
+                    .desired_width(ui.available_width().min(420.0))
+                    .text(self.ffmpeg_install_stage.clone()),
+                );
+            }
 
             ui.add_space(10.0);
             let proxy_running = self.proxy_busy();
+            let cancelling = self.proxy_cancelling();
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        ffmpeg_ready && self.proxy_batch.is_none(),
-                        egui::Button::new(self.strings.proxy_generate_all),
-                    )
-                    .on_disabled_hover_text(self.strings.proxy_ffmpeg_missing_hint)
-                    .clicked()
-                {
+                let generate = ui.add_enabled(
+                    ffmpeg_ready && !proxy_running,
+                    proxy_action_button(self.strings.proxy_generate_all),
+                );
+                let generate = if !ffmpeg_ready {
+                    generate.on_disabled_hover_text(self.strings.proxy_ffmpeg_missing_hint)
+                } else {
+                    generate
+                };
+                if generate.clicked() {
                     self.start_proxy_batch();
                 }
-                if proxy_running && ui.button(self.strings.cancel).clicked() {
-                    self.cancel_proxies();
+                if proxy_running {
+                    let label = if cancelling {
+                        self.strings.proxy_cancelling
+                    } else {
+                        self.strings.cancel
+                    };
+                    if ui
+                        .add_enabled(!cancelling, proxy_action_button(label))
+                        .clicked()
+                    {
+                        self.cancel_proxies();
+                    }
                 }
             });
-            if let Some(batch) = self.proxy_batch.clone() {
-                let active_fraction = self.proxy_active.as_ref().map(|(_, f)| *f).unwrap_or(0.0);
-                let fraction = ((batch.processed as f32 + active_fraction)
-                    / batch.total.max(1) as f32)
-                    .clamp(0.0, 1.0);
-                let text = if let Some((source, item_fraction)) = &self.proxy_active {
+            if proxy_running {
+                let (fraction, text) = if let Some(batch) = self.proxy_batch.clone() {
+                    let active_fraction =
+                        self.proxy_active.as_ref().map(|(_, f)| *f).unwrap_or(0.0);
+                    let fraction = ((batch.processed as f32 + active_fraction)
+                        / batch.total.max(1) as f32)
+                        .clamp(0.0, 1.0);
+                    let text = if cancelling {
+                        self.strings.proxy_cancelling.to_string()
+                    } else if let Some((source, item_fraction)) = &self.proxy_active {
+                        let name = source
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        format!(
+                            "{} {}/{} · {} {:.0}%",
+                            self.strings.proxy_processing,
+                            batch.processed + 1,
+                            batch.total,
+                            crate::ui::library::truncate(&name, 34),
+                            item_fraction * 100.0
+                        )
+                    } else {
+                        format!(
+                            "{} {}/{}",
+                            self.strings.proxy_processing, batch.processed, batch.total
+                        )
+                    };
+                    (fraction, text)
+                } else if let Some((source, item_fraction)) = &self.proxy_active {
                     let name = source
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
-                    format!(
-                        "{} {}/{} · {} {:.0}%",
-                        self.strings.proxy_processing,
-                        batch.processed + 1,
-                        batch.total,
-                        crate::ui::library::truncate(&name, 34),
-                        item_fraction * 100.0
-                    )
+                    let text = if cancelling {
+                        self.strings.proxy_cancelling.to_string()
+                    } else {
+                        format!(
+                            "{} · {} {:.0}%",
+                            crate::ui::library::truncate(&name, 34),
+                            self.strings.proxy_processing,
+                            item_fraction * 100.0
+                        )
+                    };
+                    (item_fraction.clamp(0.0, 1.0), text)
                 } else {
-                    format!(
-                        "{} {}/{}",
-                        self.strings.proxy_processing, batch.processed, batch.total
-                    )
+                    (0.0, self.strings.proxy_processing.to_string())
                 };
                 ui.add_space(4.0);
                 ui.add(
@@ -768,43 +808,53 @@ impl AuraApp {
                 );
             }
 
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let count = self.proxies.len();
             let bytes = self.proxies.total_bytes();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {} · {}",
-                        count,
-                        self.strings.proxy_word_plural,
-                        crate::util::human_size(bytes)
-                    ))
-                    .size(11.5)
-                    .color(theme::muted()),
-                );
-                if count > 0 && !proxy_running {
-                    if self.confirm_clear_proxies {
+            ui.label(
+                RichText::new(format!(
+                    "{} {} · {}",
+                    count,
+                    self.strings.proxy_word_plural,
+                    crate::util::human_size(bytes)
+                ))
+                .size(11.5)
+                .color(theme::muted()),
+            );
+            if count > 0 && !proxy_running {
+                ui.add_space(4.0);
+                if self.confirm_clear_proxies {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(self.strings.proxy_clear_confirm)
                                 .size(11.5)
                                 .color(theme::text()),
                         );
-                        if ui.button(self.strings.proxy_clear_yes).clicked() {
+                        ui.add_space(2.0);
+                        if ui
+                            .add(proxy_action_button(self.strings.proxy_clear_yes))
+                            .clicked()
+                        {
                             self.clear_proxies();
                         }
-                        if ui.button(self.strings.cancel).clicked() {
+                        if ui.add(proxy_action_button(self.strings.cancel)).clicked() {
                             self.confirm_clear_proxies = false;
                         }
-                    } else {
-                        if ui.button(self.strings.proxy_clear).clicked() {
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(proxy_action_button(self.strings.proxy_clear))
+                            .clicked()
+                        {
                             self.confirm_clear_proxies = true;
                         }
-                        if ui.button(self.strings.reveal).clicked() {
+                        if ui.add(proxy_action_button(self.strings.reveal)).clicked() {
                             crate::util::open_path(&proxy::ProxyStore::dir());
                         }
-                    }
+                    });
                 }
-            });
+            }
         });
     }
 
@@ -1175,6 +1225,12 @@ impl AuraApp {
         self.rescan();
         self.info(self.strings.saved);
     }
+}
+
+/// Fixed-height button used by the 1080p proxy block so every row keeps the
+/// same vertical rhythm across languages and when confirmation buttons appear.
+fn proxy_action_button(text: &str) -> egui::Button<'_> {
+    egui::Button::new(text).min_size(Vec2::new(0.0, 28.0))
 }
 
 fn row(ui: &mut egui::Ui, title: &str, subtitle: &str, control: impl FnOnce(&mut egui::Ui)) {

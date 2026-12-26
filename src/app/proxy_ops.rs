@@ -165,6 +165,14 @@ impl AuraApp {
         self.proxy_active.is_some() || !self.proxy_queue.is_empty() || self.proxy_batch.is_some()
     }
 
+    /// True while an active proxy job has been asked to stop but the worker has
+    /// not acknowledged the cancellation yet.
+    pub fn proxy_cancelling(&self) -> bool {
+        self.proxy_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    }
+
     fn proxy_pending(&self, source: &Path) -> bool {
         self.proxy_active
             .as_ref()
@@ -239,7 +247,28 @@ impl AuraApp {
         if let Some(cancel) = &self.proxy_cancel {
             cancel.store(true, Ordering::Relaxed);
         } else if had_work {
-            self.proxy_batch = None;
+            let batch = self.proxy_batch.take();
+            self.notify_proxy_cancelled(batch);
+        }
+    }
+
+    /// Toast after a cancellation: when a batch had already produced results,
+    /// summarize created/skipped/failed counts instead of a bare message.
+    fn notify_proxy_cancelled(&mut self, batch: Option<ProxyBatch>) {
+        if let Some(batch) = batch
+            && batch.created + batch.skipped + batch.failed > 0
+        {
+            self.info(format!(
+                "{}: {} {} · {} {} · {} {}",
+                self.strings.proxy_batch_cancelled_title,
+                batch.created,
+                self.strings.proxy_word_created,
+                batch.skipped,
+                self.strings.proxy_word_skipped,
+                batch.failed,
+                self.strings.proxy_word_failed
+            ));
+        } else {
             self.info(self.strings.toast_proxy_cancelled);
         }
     }
@@ -419,11 +448,11 @@ impl AuraApp {
                 }
                 ProxyEvent::Cancelled { source } => {
                     log::info!("proxy cancelled for {}", source.display());
+                    let batch = self.proxy_batch.take();
                     self.proxy_active = None;
                     self.proxy_cancel = None;
-                    self.proxy_batch = None;
                     self.proxy_queue.clear();
-                    self.info(self.strings.toast_proxy_cancelled);
+                    self.notify_proxy_cancelled(batch);
                 }
             }
         }

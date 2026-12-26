@@ -336,7 +336,13 @@ impl AuraApp {
         let proxy_tooltip = match proxy_state {
             Some(ProxyUiState::Available) => self.strings.proxy_tooltip_create,
             Some(ProxyUiState::Queued) => self.strings.proxy_tooltip_queued,
-            Some(ProxyUiState::Building(_)) => self.strings.proxy_tooltip_building,
+            Some(ProxyUiState::Building(_)) => {
+                if self.proxy_cancelling() {
+                    self.strings.proxy_tooltip_cancelling
+                } else {
+                    self.strings.proxy_tooltip_building
+                }
+            }
             Some(ProxyUiState::Ready) => self.strings.proxy_tooltip_ready,
             Some(ProxyUiState::Native) => self.strings.proxy_tooltip_native,
             None => "",
