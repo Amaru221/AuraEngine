@@ -160,6 +160,36 @@ pub fn cleanup_caches() {
         }
     }
 
+    // Corrupt config backups excluded; bounded mpv logs (see below).
+    const MAX_MPV_LOGS: usize = 24;
+    let mut mpv_logs: Vec<(SystemTime, std::path::PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(logs_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !path.is_file() || !name.starts_with("mpv-") || !name.ends_with(".log") {
+                continue;
+            }
+            if age_of(&path).is_some_and(|age| age > Duration::from_secs(14 * 24 * 3600)) {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            mpv_logs.push((modified, path));
+        }
+    }
+    if mpv_logs.len() > MAX_MPV_LOGS {
+        mpv_logs.sort_by_key(|(modified, _)| *modified);
+        let excess = mpv_logs.len() - MAX_MPV_LOGS;
+        for (_, path) in mpv_logs.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     // Stale partial downloads.
     for dir in [
         online_dir(),
@@ -185,24 +215,121 @@ pub fn cleanup_caches() {
     }
 }
 
+/// Maximum size of `aura.log` before it is rotated to `aura.log.1` etc.
+const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Number of rotated backups kept (`aura.log.1` .. `aura.log.N`).
+const LOG_BACKUPS: usize = 3;
+
+/// Append-only log writer that rotates the file once it exceeds
+/// `max_bytes`, keeping `backups` older files around. Rotation happens at
+/// write time, so long-running sessions stay bounded.
+struct RotatingLog {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    written: u64,
+    max_bytes: u64,
+    backups: usize,
+}
+
+impl RotatingLog {
+    fn open(path: PathBuf, max_bytes: u64, backups: usize) -> Self {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let written = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        Self {
+            path,
+            file,
+            written,
+            max_bytes,
+            backups,
+        }
+    }
+
+    fn backup_path(&self, index: usize) -> PathBuf {
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "aura.log".into());
+        self.path.with_file_name(format!("{name}.{index}"))
+    }
+
+    fn rotate(&mut self) {
+        // Close the active handle before renaming (required on Windows).
+        self.file = None;
+        if self.backups == 0 {
+            let _ = std::fs::remove_file(&self.path);
+        } else {
+            for index in (1..self.backups).rev() {
+                let from = self.backup_path(index);
+                let to = self.backup_path(index + 1);
+                if from.exists() {
+                    let _ = std::fs::rename(&from, &to);
+                }
+            }
+            let first = self.backup_path(1);
+            let _ = std::fs::remove_file(&first);
+            if self.path.exists() {
+                let _ = std::fs::rename(&self.path, &first);
+            }
+        }
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+        self.written = 0;
+    }
+}
+
+impl Write for RotatingLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len() as u64) > self.max_bytes {
+            self.rotate();
+        }
+        if self.file.is_none() {
+            self.file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .ok();
+        }
+        let Some(file) = self.file.as_mut() else {
+            // Never fail the caller (and never recurse into the logger) if the
+            // log file cannot be opened.
+            return Ok(buf.len());
+        };
+        let written = file.write(buf)?;
+        self.written = self.written.saturating_add(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.file.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Installs a file logger. Safe to call once; later calls are ignored.
 pub fn init_logging() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         ensure_dirs();
-        let Ok(file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path())
-        else {
-            return;
-        };
+        let writer = RotatingLog::open(log_path(), LOG_MAX_BYTES, LOG_BACKUPS);
 
         let config = simplelog::ConfigBuilder::new()
             .set_time_offset_to_local()
             .unwrap_or_else(|b| b)
             .build();
-        let _ = simplelog::WriteLogger::init(log::LevelFilter::Info, config, file);
+        let _ = simplelog::WriteLogger::init(log::LevelFilter::Info, config, writer);
     });
 }
 
@@ -421,5 +548,41 @@ mod tests {
     fn sizes_are_human_readable() {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(2048), "2.0 KB");
+    }
+
+    #[test]
+    fn rotating_log_bounds_size_and_keeps_backups() {
+        let dir = std::env::temp_dir().join(format!(
+            "aura-util-log-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("aura.log");
+        {
+            let mut log = RotatingLog::open(path.clone(), 10, 2);
+            log.write_all(b"12345678").unwrap(); // 8 bytes
+            log.write_all(b"abcde").unwrap(); // 8 + 5 > 10 -> rotate, new file 5 bytes
+            log.write_all(b"XYZ12345").unwrap(); // 5 + 8 > 10 -> rotate
+            log.flush().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "XYZ12345");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("aura.log.1")).unwrap(),
+            "abcde"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("aura.log.2")).unwrap(),
+            "12345678"
+        );
+        assert!(!dir.join("aura.log.3").exists());
+        // Reopening continues appending to the existing size.
+        {
+            let mut log = RotatingLog::open(path.clone(), 10, 2);
+            log.write_all(b"12").unwrap();
+            log.flush().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "XYZ1234512");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

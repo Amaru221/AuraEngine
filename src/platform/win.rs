@@ -91,14 +91,6 @@ impl RectI {
     }
 }
 
-/// Parses the Windows display number from a monitor device name
-/// (`\\.\DISPLAY2` -> `2`).
-pub fn display_number(key: &str) -> Option<u32> {
-    let upper = key.to_ascii_uppercase();
-    let (_, digits) = upper.rsplit_once("DISPLAY")?;
-    digits.parse().ok()
-}
-
 /// Normalizes a PnP monitor interface path so it can be compared across APIs.
 ///
 /// `EnumDisplayDevicesW(..., EDD_GET_DEVICE_INTERFACE_NAME)` and
@@ -162,15 +154,6 @@ pub struct MonitorInfo {
 impl MonitorInfo {
     pub fn resolution(&self) -> String {
         format!("{}x{}", self.rect.width(), self.rect.height())
-    }
-
-    /// Windows display number (1 for `\\.\DISPLAY1`), the raw device suffix.
-    ///
-    /// Kept for diagnostics and legacy configuration parsing. The UI numbers
-    /// screens with [`MonitorInfo::ordinal`] instead, because the suffix can
-    /// grow (or be reused by another panel) after a driver update.
-    pub fn number(&self) -> Option<u32> {
-        display_number(&self.key)
     }
 
     pub fn label(&self) -> String {
@@ -1112,16 +1095,6 @@ mod tests {
             primary: false,
             dpi: 96,
         }
-    }
-
-    #[test]
-    fn display_numbers_match_device_names() {
-        assert_eq!(monitor(r"\\.\DISPLAY1").number(), Some(1));
-        assert_eq!(monitor(r"\\.\DISPLAY2").number(), Some(2));
-        assert_eq!(monitor(r"\\.\DISPLAY12").number(), Some(12));
-        assert_eq!(monitor("custom").number(), None);
-        assert_eq!(super::display_number(r"\\.\display3"), Some(3));
-        assert_eq!(super::display_number("*"), None);
     }
 
     #[test]

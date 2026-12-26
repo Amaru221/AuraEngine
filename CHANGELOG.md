@@ -2,6 +2,20 @@
 
 All notable changes to Aura Engine are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Logging is bounded: `aura.log` rotates at 2 MB keeping 3 backups, and old
+  `mpv-*.log` files are pruned at startup (keeps the 24 newest, drops files
+  older than 14 days).
+- Removed dead code (`display_number`, `MonitorInfo::number`) so `cargo check`
+  and release builds are warning-free.
+- Large modules were split without behavior changes: `app.rs` into
+  `app/{commands,downloads,proxy_ops}.rs`, `ui/library.rs` card renderer into
+  `ui/card.rs`, `ui/mod.rs` playback bar into `ui/playback.rs`; shared
+  download/checksum/extraction helpers now back both mpv and ffmpeg installers.
+
 ## [1.4.1] - 2026-12-26
 
 ### Changed
