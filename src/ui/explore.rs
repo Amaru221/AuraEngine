@@ -1,7 +1,7 @@
 //! Online catalog page.
 
 use eframe::egui;
-use egui::{Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::app::{ApplyMenuState, AuraApp, DeleteConfirmState};
 use crate::online::{MotionBgsCategory, Provider, SearchError};
@@ -178,10 +178,15 @@ impl AuraApp {
         let columns = (((available + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
         let row_height = CARD_H + CARD_TEXT_H + GAP;
         let rows = remote_len.div_ceil(columns);
+        let footer_height = if self.remote_provider.supports_pages() {
+            64.0
+        } else {
+            30.0
+        };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - 52.0)
+            .max_height((ui.available_height() - footer_height).max(120.0))
             .show_rows(ui, row_height, rows, |ui, row_range| {
                 ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
                 for row in row_range {
@@ -197,34 +202,80 @@ impl AuraApp {
                 }
             });
 
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if self.remote_provider.supports_pages() {
-                if self.remote_loading {
-                    ui.spinner();
-                    ui.label(
-                        RichText::new(self.strings.loading)
-                            .size(12.0)
-                            .color(theme::muted()),
-                    );
-                } else if self.remote_error.is_none() && ui.button(self.strings.load_more).clicked()
-                {
-                    self.remote_page = self.remote_page.saturating_add(1);
-                    self.search_online(false);
-                }
-            }
+        self.explore_footer(ui, remote_len);
+    }
+
+    /// Result footer for the catalog grid. For paginated providers it is a
+    /// full-width bar with the result count on the left and a prominent accent
+    /// "Load more" button on the right, always visible below the scroll area.
+    fn explore_footer(&mut self, ui: &mut egui::Ui, count: usize) {
+        let provider = self.remote_provider_name();
+        let results_label = format!("{} {}", count, self.strings.results);
+        if !self.remote_provider.supports_pages() {
+            ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "{} - {}",
-                        self.remote_provider_name(),
-                        self.remote.len()
-                    ))
-                    .size(11.0)
-                    .color(theme::muted()),
+                    RichText::new(results_label)
+                        .size(11.0)
+                        .color(theme::muted()),
                 );
+                ui.label(RichText::new("·").size(11.0).color(theme::muted()));
+                ui.label(RichText::new(provider).size(11.5).color(theme::text()));
             });
-        });
+            return;
+        }
+
+        ui.add_space(8.0);
+        let mut load_more = false;
+        egui::Frame::NONE
+            .fill(theme::card())
+            .stroke(Stroke::new(1.0_f32, theme::border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    let dot_color = if self.remote_loading {
+                        theme::muted()
+                    } else {
+                        self.accent
+                    };
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.5, dot_color);
+                    ui.label(RichText::new(provider).size(12.0).color(theme::text()));
+                    ui.label(RichText::new("·").size(12.0).color(theme::muted()));
+                    ui.label(
+                        RichText::new(&results_label)
+                            .size(11.5)
+                            .color(theme::muted()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.remote_loading {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(148.0, 32.0),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(self.strings.loading)
+                                            .size(12.0)
+                                            .color(theme::muted()),
+                                    );
+                                    ui.add(egui::Spinner::new().size(13.0));
+                                },
+                            );
+                        } else if self.remote_error.is_none() {
+                            let response =
+                                load_more_button(ui, self.strings.load_more, self.accent);
+                            load_more = super::activated(ui, &response);
+                        }
+                    });
+                });
+            });
+        if load_more {
+            self.remote_page = self.remote_page.saturating_add(1);
+            self.search_online(false);
+        }
     }
 
     fn explore_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -370,6 +421,7 @@ impl AuraApp {
             displays: &displays,
             accent: self.accent,
             deletable: local_path.is_file(),
+            revealable: false,
             downloading: if downloading {
                 Some(progress.unwrap_or((0, 0)))
             } else {
@@ -381,6 +433,7 @@ impl AuraApp {
                 favorite: self.strings.favorite,
                 unfavorite: self.strings.unfavorite,
                 delete: self.strings.delete,
+                reveal: self.strings.reveal,
             },
             proxy: None,
             proxy_label: "",
@@ -439,4 +492,70 @@ impl AuraApp {
             }
         }
     }
+}
+
+/// Prominent accent pill with a chevron-down icon for loading the next page.
+/// Supports hover/pressed feedback, keyboard focus and Enter/Space activation
+/// through `super::activated`.
+fn load_more_button(ui: &mut egui::Ui, label: &str, accent: Color32) -> egui::Response {
+    let font = FontId::proportional(12.5);
+    let icon_font = FontId::new(11.0, egui::FontFamily::Name("icons".into()));
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
+    let icon_w = 12.0;
+    let gap = 7.0;
+    let width = (16.0 + icon_w + gap + text_w + 16.0).max(148.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let focused = response.has_focus();
+    let fill = if pressed {
+        accent.gamma_multiply(0.82)
+    } else if hovered {
+        accent
+    } else {
+        accent.gamma_multiply(0.92)
+    };
+    let fg = theme::contrast_on(accent);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 9, fill);
+    if hovered || pressed {
+        painter.rect_stroke(
+            rect,
+            9,
+            Stroke::new(1.0_f32, fg.gamma_multiply(0.35)),
+            StrokeKind::Inside,
+        );
+    }
+    if focused {
+        painter.rect_stroke(
+            rect.expand(1.5),
+            10,
+            Stroke::new(1.5_f32, theme::text()),
+            StrokeKind::Outside,
+        );
+    }
+    let content_w = icon_w + gap + text_w;
+    let start_x = rect.center().x - content_w / 2.0;
+    painter.text(
+        egui::pos2(start_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        theme::ICON_CHEVRON_DOWN,
+        icon_font,
+        fg,
+    );
+    painter.text(
+        egui::pos2(start_x + icon_w + gap, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    response
 }

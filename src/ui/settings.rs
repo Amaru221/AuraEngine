@@ -699,7 +699,8 @@ impl AuraApp {
                 if ui
                     .add(proxy_action_button(self.strings.proxy_choose_ffmpeg))
                     .clicked()
-                    && let Some(path) = rfd::FileDialog::new()
+                    && let Some(path) = self
+                        .file_dialog()
                         .add_filter("ffmpeg", &["exe"])
                         .pick_file()
                 {
@@ -917,7 +918,7 @@ impl AuraApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(self.strings.add_folder).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = self.file_dialog().pick_folder()
                 {
                     self.cfg.add_library_dir(folder);
                     self.mark_dirty();
@@ -978,9 +979,7 @@ impl AuraApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(self.strings.browse).clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("mpv", &["exe"])
-                        .pick_file()
+                    && let Some(path) = self.file_dialog().add_filter("mpv", &["exe"]).pick_file()
                 {
                     self.cfg.mpv_path = Some(path);
                     self.engine.refresh_mpv(self.cfg.mpv_path.clone());

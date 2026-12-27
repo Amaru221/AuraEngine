@@ -2,6 +2,34 @@
 
 All notable changes to Aura Engine are documented here.
 
+## [1.5.1] - 2026-12-27
+
+### Fixed
+
+- Native folder/file pickers are now owned by Aura's main window (`rfd` parent
+  HWND), so dialogs such as "Añadir carpeta" always open above Aura as a modal
+  window instead of getting hidden behind it.
+- Corrected the folder icon glyph (`ICON_FOLDER`) so folder actions render a
+  real folder instead of a document.
+
+### Added
+
+- Library cards now include a folder button next to Delete/Apply that reveals
+  the wallpaper file in Explorer with the item selected (`Mostrar en el
+  Explorador`).
+
+### Changed
+
+- Explore pagination footer redesigned: a full-width results bar shows the
+  provider and result count on the left and a prominent accent **Load more**
+  button with chevron, hover/press feedback and keyboard activation on the
+  right, always visible below the scroll area. It includes a dedicated loading
+  state (`Cargando...` + spinner), adapts to narrow windows and keeps a subtle
+  right-aligned count for providers without pagination.
+- README rewritten with a clearer structure, table of contents, feature
+  grouping, performance/proxy guidance, complete CLI reference, updated
+  project layout and licensing notes for mpv/ffmpeg.
+
 ## [1.5.0] - 2026-12-26
 
 ### Changed

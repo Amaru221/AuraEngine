@@ -221,7 +221,7 @@ impl AuraApp {
                     self.rescan();
                 }
                 if ui.button(self.strings.add_folder).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = self.file_dialog().pick_folder()
                 {
                     self.cfg.add_library_dir(folder);
                     self.mark_dirty();
@@ -297,7 +297,7 @@ impl AuraApp {
                 let total = ui.available_width();
                 ui.add_space(total / 2.0 - 150.0);
                 if super::primary_button(ui, self.strings.add_folder).clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    && let Some(folder) = self.file_dialog().pick_folder()
                 {
                     self.cfg.add_library_dir(folder);
                     self.mark_dirty();
@@ -361,6 +361,7 @@ impl AuraApp {
             displays: &displays,
             accent: self.accent,
             deletable: item.path.is_file(),
+            revealable: item.path.is_file(),
             downloading: None,
             downloading_label: self.strings.downloading,
             labels: CardLabels {
@@ -368,6 +369,7 @@ impl AuraApp {
                 favorite: self.strings.favorite,
                 unfavorite: self.strings.unfavorite,
                 delete: self.strings.delete,
+                reveal: self.strings.reveal,
             },
             proxy: proxy_state,
             proxy_label: self.strings.proxy_chip,
@@ -392,6 +394,7 @@ impl AuraApp {
         let action_fired = result.apply_clicked
             || result.favorite_clicked
             || result.delete_clicked
+            || result.reveal_clicked
             || result.proxy_clicked;
 
         if result.proxy_clicked {
@@ -409,6 +412,11 @@ impl AuraApp {
                 self.strings.toast_favorite_removed
             };
             self.info(toast);
+        }
+        if result.reveal_clicked {
+            self.apply_menu = None;
+            self.delete_confirm = None;
+            reveal_path(&item.path);
         }
         if result.delete_clicked {
             self.apply_menu = None;

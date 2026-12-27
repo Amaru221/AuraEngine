@@ -845,9 +845,8 @@ fn mpv_banner(app: &mut AuraApp, ui: &mut egui::Ui) {
                         app.start_mpv_install();
                     }
                     if ui.button(app.strings.browse).clicked()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .add_filter("mpv", &["exe"])
-                            .pick_file()
+                        && let Some(path) =
+                            app.file_dialog().add_filter("mpv", &["exe"]).pick_file()
                     {
                         app.cfg.mpv_path = Some(path);
                         app.engine.refresh_mpv(app.cfg.mpv_path.clone());

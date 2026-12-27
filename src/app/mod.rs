@@ -448,7 +448,45 @@ fn assigned_display_numbers(
     numbers
 }
 
+/// Minimal `raw-window-handle` wrapper around Aura's main HWND so `rfd`
+/// dialogs can be owned by our window. Without an owner, Windows can place
+/// the folder/file picker behind the foreground Aura window.
+struct DialogParent(isize);
+
+impl raw_window_handle::HasWindowHandle for DialogParent {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let hwnd = std::num::NonZeroIsize::new(self.0)
+            .ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let raw = raw_window_handle::RawWindowHandle::Win32(
+            raw_window_handle::Win32WindowHandle::new(hwnd),
+        );
+        // SAFETY: HWND belongs to Aura's live main window; dialogs are opened
+        // synchronously on the UI thread while that window exists.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for DialogParent {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::Unavailable)
+    }
+}
+
 impl AuraApp {
+    /// Native file/folder dialog owned by Aura's main window, so it always
+    /// appears above the app and blocks interaction until dismissed.
+    pub fn file_dialog(&self) -> rfd::FileDialog {
+        let dialog = rfd::FileDialog::new();
+        match self.main_hwnd {
+            Some(hwnd) if hwnd != 0 => dialog.set_parent(&DialogParent(hwnd)),
+            _ => dialog,
+        }
+    }
+
     fn new(cc: &eframe::CreationContext<'_>, hidden: bool, initial_action: Option<String>) -> Self {
         util::ensure_dirs();
         std::thread::Builder::new()

@@ -18,6 +18,7 @@ pub struct CardLabels<'a> {
     pub favorite: &'a str,
     pub unfavorite: &'a str,
     pub delete: &'a str,
+    pub reveal: &'a str,
 }
 
 pub struct CardInfo<'a> {
@@ -35,6 +36,8 @@ pub struct CardInfo<'a> {
     pub displays: &'a [u32],
     pub accent: Color32,
     pub deletable: bool,
+    /// Shows the folder button that reveals the local file in Explorer.
+    pub revealable: bool,
     /// `Some((downloaded, total))` while a remote item is being downloaded.
     pub downloading: Option<(u64, u64)>,
     pub downloading_label: &'a str,
@@ -56,6 +59,7 @@ pub struct CardResult {
     pub apply_clicked: bool,
     pub favorite_clicked: bool,
     pub delete_clicked: bool,
+    pub reveal_clicked: bool,
     pub proxy_clicked: bool,
     pub apply_anchor: Rect,
     pub delete_anchor: Rect,
@@ -195,6 +199,10 @@ pub fn draw_card(
         egui::pos2(apply_rect.right() + 6.0, apply_rect.top()),
         Vec2::splat(28.0),
     );
+    let reveal_rect = Rect::from_min_size(
+        egui::pos2(delete_rect.right() + 6.0, apply_rect.top()),
+        Vec2::splat(28.0),
+    );
 
     let heart_resp = actions_enabled.then(|| {
         let response = ui.interact(
@@ -225,6 +233,19 @@ pub fn draw_card(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(info.labels.apply)
     });
+    let reveal_resp = (actions_enabled && info.revealable).then(|| {
+        let response = ui.interact(
+            reveal_rect,
+            egui::Id::new(("aura-card-reveal", info.thumb_key)),
+            Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, info.labels.reveal)
+        });
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(info.labels.reveal)
+    });
     let delete_resp = (actions_enabled && info.deletable).then(|| {
         let response = ui.interact(
             delete_rect,
@@ -246,6 +267,9 @@ pub fn draw_card(
         .as_ref()
         .is_some_and(|response| super::activated(ui, response));
     let delete_clicked = delete_resp
+        .as_ref()
+        .is_some_and(|response| super::activated(ui, response));
+    let reveal_clicked = reveal_resp
         .as_ref()
         .is_some_and(|response| super::activated(ui, response));
 
@@ -643,6 +667,43 @@ pub fn draw_card(
                 },
             );
         }
+
+        // Reveal-in-folder button, next to Apply/Delete.
+        if info.revealable {
+            let reveal_hovered = reveal_resp
+                .as_ref()
+                .is_some_and(|response| response.hovered());
+            let reveal_focused = reveal_resp
+                .as_ref()
+                .is_some_and(|response| response.has_focus());
+            painter.circle_filled(
+                reveal_rect.center(),
+                14.0,
+                if reveal_hovered {
+                    info.accent
+                } else {
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 165)
+                },
+            );
+            if reveal_focused {
+                painter.circle_stroke(
+                    reveal_rect.center(),
+                    14.5,
+                    Stroke::new(1.5_f32, theme::text()),
+                );
+            }
+            painter.text(
+                reveal_rect.center(),
+                Align2::CENTER_CENTER,
+                theme::ICON_FOLDER,
+                FontId::new(12.5, egui::FontFamily::Name("icons".into())),
+                if reveal_hovered {
+                    theme::contrast_on(info.accent)
+                } else {
+                    Color32::from_white_alpha(225)
+                },
+            );
+        }
     }
 
     // Text block below the image, truncated by measured glyph width.
@@ -732,6 +793,7 @@ pub fn draw_card(
         apply_clicked,
         favorite_clicked,
         delete_clicked,
+        reveal_clicked,
         proxy_clicked,
         apply_anchor: apply_rect,
         delete_anchor: delete_rect,

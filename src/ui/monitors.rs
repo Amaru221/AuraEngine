@@ -426,7 +426,8 @@ impl AuraApp {
                             self.mark_dirty();
                         }
                         if ui.button(self.strings.choose_file).clicked()
-                            && let Some(path) = rfd::FileDialog::new()
+                            && let Some(path) = self
+                                .file_dialog()
                                 .add_filter(
                                     "Wallpapers",
                                     &[
