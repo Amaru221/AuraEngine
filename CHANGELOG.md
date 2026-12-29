@@ -2,6 +2,17 @@
 
 All notable changes to Aura Engine are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- README rewritten in the visual style of Luma with a generated banner,
+  extracted app icon and fresh English screenshots of Library, Explore,
+  Settings, 1080p proxy and Displays; added Spanish (`README.es.md`) and
+  French (`README.fr.md`) versions with language links. `assets/screenshots`
+  refreshed, and the portable ZIP / installer now ship the localized READMEs
+  and the `docs/readme` assets.
+
 ## [1.5.1] - 2026-12-27
 
 ### Fixed

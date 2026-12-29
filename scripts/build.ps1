@@ -39,11 +39,13 @@ try {
     . (Join-Path $PSScriptRoot "source-info.ps1")
     Write-SourceFile -Root $root -Version $version
 
-    Copy-Item "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_LICENSES.txt", "SOURCE.txt", "CHANGELOG.md", "install.ps1", "uninstall.ps1" $dist
+    Copy-Item "README.md", "README.es.md", "README.fr.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_LICENSES.txt", "SOURCE.txt", "CHANGELOG.md", "install.ps1", "uninstall.ps1" $dist
 
-    # README screenshots (relative links must resolve in the portable package).
+    # README assets (relative links must resolve in the portable package).
     New-Item -ItemType Directory -Force -Path "$dist\assets\screenshots" | Out-Null
     Copy-Item "assets\screenshots\*" "$dist\assets\screenshots"
+    New-Item -ItemType Directory -Force -Path "$dist\docs\readme" | Out-Null
+    Copy-Item "docs\readme\*" "$dist\docs\readme"
 
     $publicCert = Join-Path $root "certs\aura-selfsigned.cer"
     if (-not (Test-Path $publicCert)) {

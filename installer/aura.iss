@@ -86,7 +86,10 @@ Name: "trustcert"; Description: "{cm:TrustCertificate}"; GroupDescription: "{cm:
 [Files]
 Source: "..\target\release\aura.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.es.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.fr.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\screenshots\*"; DestDir: "{app}\assets\screenshots"; Flags: ignoreversion
+Source: "..\docs\readme\*"; DestDir: "{app}\docs\readme"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
